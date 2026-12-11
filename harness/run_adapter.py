@@ -16,7 +16,7 @@ BINDINGS = {
     "crewai": {"module": None, "environment": ".venv-crewai", "binding": None, "fixture": None},
     "deepagents": {"module": "agents.deepagents.server", "environment": ".venv-deepagents", "binding": None, "fixture": None},
     "langchain": {"module": "agents.langchain.worker", "environment": ".venv-langchain", "binding": "flat", "fixture": None},
-    "livekit": {"module": "agents.livekit.server", "environment": ".venv-livekit", "binding": None, "fixture": None},
+    "livekit": {"module": "agents.livekit.server", "environment": ".venv-livekit", "binding": "flat", "fixture": "agents.livekit.qualify"},
     "pipecat": {"module": "agents.pipecat.server", "environment": ".venv-pipecat", "binding": None, "fixture": None},
     "strands": {"module": "agents.strands.worker", "environment": ".venv-strands", "binding": "flat", "fixture": None},
 }
