@@ -4,7 +4,8 @@ import signal
 import subprocess
 
 
-def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout):
+def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout,
+                       service_pass_fds=((), ())):
     """Own two direct service children until the direct supervisor exits.
 
     The caller must arrange bounded readiness and containment. This prototype
@@ -12,13 +13,18 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout):
     """
     if len(service_argvs) != 2 or not callable(ready):
         raise ValueError('Expected exactly two services and a readiness callback')
+    if (not isinstance(service_pass_fds, (tuple, list)) or len(service_pass_fds) != 2
+            or any(not isinstance(fds, (tuple, list)) or any(type(fd) is not int or fd < 3 for fd in fds)
+                   or len(set(fds)) != len(fds) for fds in service_pass_fds)):
+        raise ValueError('Expected two valid service descriptor lists')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
     services = []
     supervisor = None
     try:
-        for argv in service_argvs:
+        for argv, fds in zip(service_argvs, service_pass_fds):
             services.append(subprocess.Popen(argv, env=env, start_new_session=True,
+                                             pass_fds=tuple(fds),
                                              stdin=subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL))
