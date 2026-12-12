@@ -517,3 +517,43 @@ class KeeperReleaseTests(unittest.TestCase):
                     for fd in (control_r, control_w, status_r, status_w):
                         if fd >= 0:
                             os.close(fd)
+
+    def test_unexpected_parent_error_stops_started_service(self):
+        status_r, status_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        gate_r, gate_w = os.pipe()
+        process = None
+        try:
+            bootstrap = ("import os,sys\n"
+                         "sys.path.insert(0,sys.argv[1])\n"
+                         "import langchain_group_keeper as k\n"
+                         "sys.argv=sys.argv[2:]\n"
+                         "def fail_wait(*args):\n"
+                         " os.read(int(os.environ['GATE_FD']),1)\n"
+                         " raise OSError('injected wait failure')\n"
+                         "k.os.waitpid=fail_wait\n"
+                         "k.main()\n")
+            service = 'import os,sys,time; os.write(int(sys.argv[1]),b"R"); time.sleep(30)'
+            process = subprocess.Popen([sys.executable, '-B', '-c', bootstrap, str(KEEPER.parent),
+                                        str(KEEPER), str(status_w), sys.executable, '-c', service,
+                                        str(witness_w)], pass_fds=(status_w, witness_w, gate_r),
+                                       start_new_session=True, env={'GATE_FD': str(gate_r)},
+                                       stderr=subprocess.DEVNULL)
+            os.close(status_w); status_w = -1
+            os.close(witness_w); witness_w = -1
+            os.close(gate_r); gate_r = -1
+            with selectors.DefaultSelector() as selector:
+                selector.register(witness_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(os.read(witness_r, 1), b'R')
+                os.write(gate_w, b'G')
+                self.assertEqual(process.wait(timeout=2), -signal.SIGKILL)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(os.read(witness_r, 1), b'')
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (status_r, status_w, witness_r, witness_w, gate_r, gate_w):
+                if fd >= 0:
+                    os.close(fd)

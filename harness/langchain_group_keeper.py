@@ -134,45 +134,52 @@ def main():
             except OSError:
                 pass
             os._exit(127)
-    os.close(exec_w)
-    for fd in service_fds:
-        os.close(fd)
-    if control_fd is None:
-        _, status = os.waitpid(child, 0)
-    else:
+    try:
+        os.close(exec_w)
+        for fd in service_fds:
+            os.close(fd)
+        if control_fd is None:
+            _, status = os.waitpid(child, 0)
+        else:
+            with selectors.DefaultSelector() as selector:
+                selector.register(control_fd, selectors.EVENT_READ)
+                while True:
+                    if selector.select(.05):
+                        # EOF or any unexpected control input revokes ownership.
+                        os.killpg(os.getpgrp(), signal.SIGKILL)
+                    pid, status = os.waitpid(child, os.WNOHANG)
+                    if pid == child:
+                        break
+        exec_failure = os.read(exec_r, 2)
+        os.close(exec_r)
+        if exec_failure not in (b'', b'F'):
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+            raise RuntimeError('Invalid exec failure indication')
+        result = {'returncode': os.waitstatus_to_exitcode(status)}
+        if exec_failure:
+            result['exec_failed'] = True
+        record = (json.dumps(result) + '\n').encode()
+        try:
+            write_status(status_fd, record, 2, control_fd)
+        except (OSError, RuntimeError, TimeoutError):
+            # Retain the session anchor until the group is stopped. This does not
+            # cover escaped descendants or establish verified teardown.
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+            raise
+        os.close(status_fd)
+        if control_fd is None:
+            while True:
+                signal.pause()
         with selectors.DefaultSelector() as selector:
             selector.register(control_fd, selectors.EVENT_READ)
-            while True:
-                if selector.select(.05):
-                    # EOF or any unexpected control input revokes ownership.
-                    os.killpg(os.getpgrp(), signal.SIGKILL)
-                pid, status = os.waitpid(child, os.WNOHANG)
-                if pid == child:
-                    break
-    exec_failure = os.read(exec_r, 2)
-    os.close(exec_r)
-    if exec_failure not in (b'', b'F'):
-        os.killpg(os.getpgrp(), signal.SIGKILL)
-        raise RuntimeError('Invalid exec failure indication')
-    result = {'returncode': os.waitstatus_to_exitcode(status)}
-    if exec_failure:
-        result['exec_failed'] = True
-    record = (json.dumps(result) + '\n').encode()
-    try:
-        write_status(status_fd, record, 2, control_fd)
-    except (OSError, RuntimeError, TimeoutError):
-        # Retain the session anchor until the group is stopped. This does not
-        # cover escaped descendants or establish verified teardown.
+            selector.select()
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+    except BaseException:
+        # Never abandon a started same-group service on an owner-side error.
+        # Session escape and keeper death remain outside this guarantee.
         os.killpg(os.getpgrp(), signal.SIGKILL)
         raise
-    os.close(status_fd)
-    if control_fd is None:
-        while True:
-            signal.pause()
-    with selectors.DefaultSelector() as selector:
-        selector.register(control_fd, selectors.EVENT_READ)
-        selector.select()
-        os.killpg(os.getpgrp(), signal.SIGKILL)
+
 
 
 if __name__ == '__main__':
