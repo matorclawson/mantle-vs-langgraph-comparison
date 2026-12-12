@@ -23,3 +23,20 @@ def observe_connect(family, address):
             return {'result': 'denied', 'errno': exc.errno}
         return {'result': 'unknown', 'errno': exc.errno}
     return {'result': 'connected', 'errno': None}
+
+
+def observe_dns():
+    """Observe a fixed reserved name; a caller must provide a process watchdog.
+
+    Resolver error codes are not POSIX errno values, even where numbers overlap.
+    Name absence and resolver failure therefore never establish policy denial.
+    """
+    try:
+        socket.getaddrinfo('network-probe.invalid', 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        return {'result': 'unknown', 'errno': exc.errno}
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return {'result': 'denied', 'errno': exc.errno}
+        return {'result': 'unknown', 'errno': exc.errno}
+    return {'result': 'resolved', 'errno': None}

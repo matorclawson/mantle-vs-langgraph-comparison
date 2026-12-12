@@ -3,7 +3,7 @@ import socket
 import unittest
 from unittest.mock import MagicMock, patch
 
-from langchain_network_observation import observe_connect
+from langchain_network_observation import observe_connect, observe_dns
 
 
 class ConnectObservationTests(unittest.TestCase):
@@ -24,3 +24,13 @@ class ConnectObservationTests(unittest.TestCase):
                              {'result': 'connected', 'errno': None})
             with self.assertRaises(ValueError):
                 observe_connect(socket.AF_INET, ('8.8.8.8', 443))
+
+    def test_dns_resolver_codes_never_masquerade_as_errno(self):
+        # Some systems use overlapping numeric values for EAI and POSIX codes.
+        for error, expected in ((socket.gaierror(errno.EPERM, 'resolver'), 'unknown'),
+                                (OSError(errno.EPERM, 'permission'), 'denied'),
+                                (OSError(errno.ETIMEDOUT, 'timeout'), 'unknown')):
+            with self.subTest(error=error), patch('langchain_network_observation.socket.getaddrinfo', side_effect=error):
+                self.assertEqual(observe_dns(), {'result': expected, 'errno': error.errno})
+        with patch('langchain_network_observation.socket.getaddrinfo', return_value=[]):
+            self.assertEqual(observe_dns(), {'result': 'resolved', 'errno': None})
