@@ -1,10 +1,14 @@
 """Failure classification controls; these do not establish MCP teardown."""
 from contextlib import redirect_stdout
+import asyncio
 import io
 import json
 import logging
 import unittest
 from unittest.mock import AsyncMock, patch
+
+import anyio
+from mcp.server.streamable_http import GET_STREAM_KEY, StreamableHTTPServerTransport
 
 from harness import langchain_mcp_session_diagnostic as diagnostic
 
@@ -61,3 +65,23 @@ class StartupFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(server.listener)
         self.assertEqual(server.listener.fileno(), -1)
         self.assertEqual(logger.handlers, handlers_before)
+
+
+class PinnedStreamCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_of_waiting_receiver_raises_closed_resource(self):
+        transport = StreamableHTTPServerTransport('diagnostic')
+        sender, receiver = anyio.create_memory_object_stream(0)
+        transport._request_streams[GET_STREAM_KEY] = (sender, receiver)
+        task = asyncio.create_task(receiver.receive())
+        try:
+            async with asyncio.timeout(1):
+                while receiver.statistics().tasks_waiting_receive != 1:
+                    await asyncio.sleep(0)
+                await transport._clean_up_memory_streams(GET_STREAM_KEY)
+                with self.assertRaises(anyio.ClosedResourceError):
+                    await task
+            self.assertNotIn(GET_STREAM_KEY, transport._request_streams)
+        finally:
+            task.cancel()
+            await sender.aclose()
+            await receiver.aclose()
