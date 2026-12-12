@@ -6,7 +6,11 @@ An error log, timeout or incomplete close makes the outcome unknown.
 import asyncio
 import json
 import logging
+import os
 import sys
+
+if os.environ.get('LITELLM_LOCAL_MODEL_COST_MAP') != 'True':
+    raise SystemExit('Set LITELLM_LOCAL_MODEL_COST_MAP=True before starting')
 
 from agents.langchain.test_lane import mock_mcp
 
