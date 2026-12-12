@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -52,11 +54,26 @@ class SandboxLaunchTests(unittest.TestCase):
         self.assertTrue(result.stdout_truncated and result.stderr_truncated)
 
     def test_timeout_kills_group_holding_pipes(self):
-        code = ('import subprocess,sys; '
-                'subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); '
-                'print("started",flush=True)')
-        with self.assertRaises(subprocess.TimeoutExpired):
-            _run_bounded([sys.executable, '-c', code], env={}, pass_fds=(), timeout=0.3)
+        read_fd, write_fd = os.pipe()
+        try:
+            child = ('import os,time; fd=int(os.environ["PROBE_FD"]); '
+                     'os.write(fd,b"ready"); time.sleep(2); os.write(fd,b"alive")')
+            parent = ('import os,subprocess,sys; fd=int(os.environ["PROBE_FD"]); '
+                      'subprocess.Popen([sys.executable,"-c",sys.argv[1]],pass_fds=(fd,)); '
+                      'print("started",flush=True)')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                _run_bounded([sys.executable, '-c', parent, child],
+                    env={'PROBE_FD': str(write_fd)}, pass_fds=(write_fd,), timeout=0.5)
+            os.close(write_fd)
+            write_fd = -1
+            self.assertEqual(os.read(read_fd, 5), b'ready', 'descendant did not start')
+            ready, _, _ = select.select([read_fd], [], [], 3)
+            self.assertTrue(ready, 'descendant retained its pipe after cleanup')
+            self.assertEqual(os.read(read_fd, 16), b'', 'descendant survived to emit its marker')
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
 
 
 if __name__ == '__main__':
