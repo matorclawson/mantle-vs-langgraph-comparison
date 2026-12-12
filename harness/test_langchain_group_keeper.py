@@ -104,6 +104,12 @@ class KeeperReleaseTests(unittest.TestCase):
             with selectors.DefaultSelector() as selector:
                 selector.register(witness_r, selectors.EVENT_READ)
                 self.assertFalse(selector.select(.1), 'service ran before release')
+                selector.unregister(witness_r)
+                selector.register(status_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'state': 'ready', 'version': 1})
+                selector.unregister(status_r)
+                selector.register(witness_r, selectors.EVENT_READ)
                 os.write(control_w, b'RELEASE\n')
                 self.assertTrue(selector.select(2))
                 self.assertEqual(os.read(witness_r, 1), b'R')
@@ -136,6 +142,36 @@ class KeeperReleaseTests(unittest.TestCase):
             self.assertNotEqual(process.wait(timeout=3), 0)
             self.assertEqual(os.read(witness_r, 1), b'')
         finally:
+            for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)
+
+    def test_full_status_pipe_times_out_before_launch(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        process = None
+        try:
+            os.set_blocking(status_w, False)
+            while True:
+                try:
+                    os.write(status_w, b'x' * 4096)
+                except BlockingIOError:
+                    break
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '.2', sys.executable,
+                                        '-c', 'import os,sys; os.write(int(sys.argv[1]),b"X")',
+                                        str(witness_w)], pass_fds=(control_r, status_w, witness_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(control_r); control_r = -1
+            os.close(status_w); status_w = -1
+            os.close(witness_w); witness_w = -1
+            self.assertNotEqual(process.wait(timeout=3), 0)
+            self.assertEqual(os.read(witness_r, 1), b'')
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
             for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
                 if fd >= 0:
                     os.close(fd)

@@ -35,6 +35,28 @@ def await_release(fd, timeout):
     raise ValueError('Invalid keeper release')
 
 
+def write_ready(fd, timeout):
+    """Publish a bounded readiness record before accepting release."""
+    if not 0 < timeout <= 60:
+        raise ValueError('Invalid readiness timeout')
+    deadline = time.monotonic() + timeout
+    data = b'{"state":"ready","version":1}\n'
+    os.set_blocking(fd, False)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_WRITE)
+        while data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError('Keeper readiness write timed out')
+            try:
+                written = os.write(fd, data)
+            except BlockingIOError:
+                continue
+            if written <= 0:
+                raise RuntimeError('Keeper readiness write failed')
+            data = data[written:]
+
+
 def main():
     if len(sys.argv) < 3:
         raise ValueError('Expected a status descriptor and a command')
@@ -48,7 +70,9 @@ def main():
         if control_fd == status_fd:
             raise ValueError('Control and status descriptors must differ')
         try:
-            await_release(control_fd, float(sys.argv[4]))
+            timeout = float(sys.argv[4])
+            write_ready(status_fd, timeout)
+            await_release(control_fd, timeout)
         finally:
             os.close(control_fd)
         command = sys.argv[5:]
