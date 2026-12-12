@@ -21,7 +21,7 @@ SCENARIO = 'bill_inquiry_happy_path'
 CONSTRUCTION_KEY = 'synthetic-unused-construction-key'
 
 
-def agent_gateway(steps, requests):
+def agent_gateway(steps, requests, listeners=None):
     @contextmanager
     def gateway(capability, _key, *, role, admit):
         def respond(path, body):
@@ -44,13 +44,18 @@ def agent_gateway(steps, requests):
                     'usage': {'prompt_tokens': 20, 'completion_tokens': 8, 'total_tokens': 28},
                     'choices': [{'index': 0, 'message': message,
                                  'finish_reason': 'tool_calls' if name else 'stop'}]}
-        with fixture_gateway(capability, respond) as port:
+        with fixture_gateway(capability, respond,
+                             listener=None if listeners is None else listeners[role]) as port:
             yield port
     return gateway
 
 
-async def run(root, worker_python):
+async def run(root, worker_python, *, listeners=None):
     """Run a single staged sample; caller owns sandbox and an empty root."""
+    if listeners is not None and set(listeners) != {'simulator', 'judge', 'agent', 'retrieval'}:
+        raise ValueError('Expected all four fixture listeners')
+    if listeners is not None and len({sock.getsockname() for sock in listeners.values()}) != 4:
+        raise ValueError('Fixture listener addresses must be distinct')
     from rasa.builder.copilot.mcp_server.tools import evaluate_agent
     root = Path(root)
     if not root.is_absolute() or root.resolve() != root or not root.is_dir() or any(root.iterdir()):
@@ -69,12 +74,13 @@ async def run(root, worker_python):
              (None, {}, 'Your June mobile bill is $142.50, due July 15, 2026.'),
              ('finish_task', {}, ''), (None, {}, 'Goodbye.')]
     requests = []
-    with scorer_gateways(CONSTRUCTION_KEY) as (scorer, binding):
+    with scorer_gateways(CONSTRUCTION_KEY, listeners=None if listeners is None else
+                         {role: listeners[role] for role in ('simulator', 'judge')}) as (scorer, binding):
         with scripted_scorer_routes(evaluate_agent, binding) as calls:
             records = await execute('langchain', project=project, scratch=scratch, tokenizer=tokenizer,
                                     log_dir=logs, timestamp='joined-fixture', runs=1,
                                     max_conversations=1, api_key=CONSTRUCTION_KEY,
-                                    gateway=agent_gateway(steps, requests), worker_python=worker_python)
+                                    gateway=agent_gateway(steps, requests, listeners), worker_python=worker_python)
         scorer.verify()
     if len(calls) != 1 or steps or records != [{'state': 'stopped', 'conversations': 1, 'shutdown': True}]:
         raise ValueError('Joined worker or evaluator lifecycle incomplete')

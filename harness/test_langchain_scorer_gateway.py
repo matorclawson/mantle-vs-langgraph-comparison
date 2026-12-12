@@ -1,7 +1,9 @@
 """Exercise distinct authenticated loopback scorer routes and teardown."""
 import http.client
 import json
+import socket
 import unittest
+from contextlib import ExitStack
 from langchain_scorer_gateway import scorer_gateways
 
 
@@ -17,6 +19,22 @@ def request(port, key, body):
 
 
 class GatewayTest(unittest.TestCase):
+    def test_reserved_scorer_ports_are_used(self):
+        with ExitStack() as stack:
+            listeners = {}
+            for role in ('simulator', 'judge'):
+                sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                sock.bind(('127.0.0.1', 0))
+                listeners[role] = sock
+            with scorer_gateways('synthetic-only', listeners=listeners) as (_, binding):
+                for role, sock in listeners.items():
+                    port = sock.getsockname()[1]
+                    self.assertIn(f':{port}/v1', binding[role][0])
+                    self.assertEqual(request(port, binding[role][1], {'model': 'gpt-5.1',
+                                     'reasoning_effort': 'none'})[0], 200 if role == 'simulator' else 400)
+            for sock in listeners.values():
+                self.assertGreater(sock.getsockname()[1], 0)
+
     def test_distinct_capabilities_and_listener_shutdown(self):
         body = {'model': 'gpt-5.1', 'reasoning_effort': 'none'}
         with scorer_gateways('synthetic-only') as (fixture, binding):
