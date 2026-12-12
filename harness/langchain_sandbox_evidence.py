@@ -2,6 +2,17 @@
 import errno
 import json
 
+MAX_PROBE_OUTPUT = 65536
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON field')
+        result[key] = value
+    return result
+
 
 def validate_probe_result(result, interpreters):
     """Reject unsuccessful or truncated transport before checking observations.
@@ -10,10 +21,11 @@ def validate_probe_result(result, interpreters):
     """
     if (type(result.returncode) is not int or result.returncode != 0
             or result.stdout_truncated is not False or result.stderr_truncated is not False
-            or result.stderr != b'' or not isinstance(result.stdout, bytes)):
+            or result.stderr != b'' or not isinstance(result.stdout, bytes)
+            or len(result.stdout) > MAX_PROBE_OUTPUT):
         raise ValueError('Probe transport failed or produced incomplete output')
     try:
-        payload = json.loads(result.stdout)
+        payload = json.loads(result.stdout, object_pairs_hook=_unique_object)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError('Invalid probe output') from exc
     if not isinstance(payload, dict) or set(payload) != {'observations'}:
@@ -39,8 +51,11 @@ def validate_observations(records, interpreters):
     for record in records:
         if not isinstance(record, dict) or set(record) != {'interpreter', 'depth', 'kind', 'result', 'errno'}:
             raise ValueError('Invalid observation fields')
+        if (not isinstance(record['interpreter'], str) or type(record['depth']) is not int
+                or not isinstance(record['kind'], str)):
+            raise ValueError('Invalid observation identity')
         key = (record['interpreter'], record['depth'], record['kind'])
-        if type(record['depth']) is not int or key not in expected or key in seen:
+        if key not in expected or key in seen:
             raise ValueError('Unexpected or duplicate observation')
         seen.add(key)
         if record['kind'] == 'loopback':

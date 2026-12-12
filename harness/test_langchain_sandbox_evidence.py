@@ -42,6 +42,22 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 validate_probe_result(result, ['/eval/python', '/worker/python'])
 
+    def test_ambiguous_json_and_oversized_output_are_rejected(self):
+        payload = json.dumps({'observations': complete()}).encode()
+        duplicate_root = b'{"observations":[],"observations":' + json.dumps(complete()).encode() + b'}'
+        duplicate_record = payload.replace(b'"depth": 0', b'"depth": 1, "depth": 0', 1)
+        for data in (duplicate_root, duplicate_record, payload + b' ' * 65536):
+            with self.subTest(data_length=len(data)), self.assertRaises(ValueError):
+                validate_probe_result(ProbeResult(0, data, b'', False, False),
+                                      ['/eval/python', '/worker/python'])
+
+    def test_non_scalar_identity_is_rejected(self):
+        for field in ('interpreter', 'depth', 'kind'):
+            records = complete()
+            records[0][field] = []
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate_observations(records, ['/eval/python', '/worker/python'])
+
 
 if __name__ == '__main__':
     unittest.main()
