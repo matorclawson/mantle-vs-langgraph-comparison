@@ -144,6 +144,17 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             run_owned_services(supervisor, [command, command], env={}, timeout=0.3)
 
+    def test_exited_service_leader_is_reported_as_unverified(self):
+        exited = [sys.executable, '-c', 'print("READY",flush=True)']
+        running = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+        supervisor = [sys.executable, '-c', 'import time; time.sleep(.3)']
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            receipt = Path(directory) / 'receipt.json'
+            with self.assertRaisesRegex(RuntimeError, 'leader-exited'):
+                run_owned_services(supervisor, [exited, running], env={}, timeout=5,
+                                   receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
+
     def test_readiness_timeout_prevents_supervisor_start(self):
         command = [sys.executable, '-c', 'import time; time.sleep(30)']
         with self.assertRaises(TimeoutError):

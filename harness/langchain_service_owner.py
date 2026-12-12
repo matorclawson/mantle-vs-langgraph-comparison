@@ -154,6 +154,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     services = []
     supervisor = None
     shutdown_records = []
+    gracefully_stopped = set()
     deadline = time.monotonic() + timeout
     try:
         for argv, fds, service_input, service_env, cwd in zip(
@@ -208,12 +209,17 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                 if remaining <= 0 or service.wait(timeout=remaining) != 0:
                     raise RuntimeError('Worker did not exit successfully')
                 shutdown_records.append(record)
+                gracefully_stopped.add(service)
     finally:
         cleanup_errors = []
         for process in ([supervisor] if supervisor is not None else []) + services:
             try:
-                if process.poll() is None:
+                status = process.poll()
+                if status is None:
                     os.killpg(process.pid, signal.SIGKILL)
+                elif process in services and process not in gracefully_stopped:
+                    cleanup_errors.append(('leader-exited', process.pid,
+                                           RuntimeError('group teardown unverified')))
             except ProcessLookupError:
                 pass
             except OSError as exc:
