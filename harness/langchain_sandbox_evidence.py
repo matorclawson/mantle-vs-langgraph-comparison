@@ -1,5 +1,24 @@
 """Fail-closed validation of network probe observations, not a sandbox itself."""
 import errno
+import json
+
+
+def validate_probe_result(result, interpreters):
+    """Reject unsuccessful or truncated transport before checking observations.
+
+    This cannot authenticate a probe or its process tree, and admits no evaluator.
+    """
+    if (type(result.returncode) is not int or result.returncode != 0
+            or result.stdout_truncated is not False or result.stderr_truncated is not False
+            or result.stderr != b'' or not isinstance(result.stdout, bytes)):
+        raise ValueError('Probe transport failed or produced incomplete output')
+    try:
+        payload = json.loads(result.stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Invalid probe output') from exc
+    if not isinstance(payload, dict) or set(payload) != {'observations'}:
+        raise ValueError('Unexpected probe output')
+    validate_observations(payload['observations'], interpreters)
 
 
 def validate_observations(records, interpreters):

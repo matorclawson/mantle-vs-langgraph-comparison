@@ -1,7 +1,9 @@
 import errno
+import json
 import unittest
 
-from langchain_sandbox_evidence import validate_observations
+from langchain_sandbox_evidence import validate_observations, validate_probe_result
+from langchain_sandbox_launch import ProbeResult
 
 
 def complete():
@@ -27,6 +29,18 @@ class EvidenceTests(unittest.TestCase):
             if mutate == 'depth': records[0]['depth'] = False
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 validate_observations(records, ['/eval/python', '/worker/python'])
+
+    def test_transport_failures_cannot_pass_as_observations(self):
+        payload = json.dumps({'observations': complete()}).encode()
+        validate_probe_result(ProbeResult(0, payload, b'', False, False), ['/eval/python', '/worker/python'])
+        for result in (ProbeResult(1, payload, b'', False, False),
+                       ProbeResult(0, payload, b'', True, False),
+                       ProbeResult(0, payload, b'', False, True),
+                       ProbeResult(0, payload, b'error', False, False),
+                       ProbeResult(0, b'{', b'', False, False),
+                       ProbeResult(0, b'{}', b'', False, False)):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                validate_probe_result(result, ['/eval/python', '/worker/python'])
 
 
 if __name__ == '__main__':
