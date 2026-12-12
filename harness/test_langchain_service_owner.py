@@ -2,6 +2,7 @@ import signal
 import json
 import os
 import queue
+import selectors
 import socket
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from langchain_service_owner import read_ready_line, run_owned_services, write_startup
@@ -69,10 +71,14 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(records, ())
 
     def test_external_supervisor_kill_stops_same_group_descendants(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory, ExitStack() as stack:
             children = [str(Path(directory) / f'child-{n}') for n in range(2)]
+            pipes = [os.pipe() for _ in range(2)]
+            readers = [stack.enter_context(os.fdopen(read_fd, 'rb', buffering=0)) for read_fd, _ in pipes]
+            writers = [stack.enter_context(os.fdopen(write_fd, 'wb', buffering=0)) for _, write_fd in pipes]
             script = ('import pathlib,subprocess,sys,time; '
-                      'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2]]); '
+                      'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2],sys.argv[3]], '
+                      'pass_fds=(int(sys.argv[3]),)); '
                       'p=pathlib.Path(sys.argv[2]+".ready"); '
                       'deadline=time.monotonic()+3; '
                       '\nwhile not p.exists() and time.monotonic()<deadline: time.sleep(.01)\n'
@@ -80,7 +86,8 @@ class OwnerTests(unittest.TestCase):
                       'print("READY",flush=True); time.sleep(8)')
             descendant = ('import pathlib,sys,time; pathlib.Path(sys.argv[1]+".ready").touch(); time.sleep(2); '
                           'pathlib.Path(sys.argv[1]).write_text("survived")')
-            services = [[sys.executable, '-c', script, descendant, marker] for marker in children]
+            services = [[sys.executable, '-c', script, descendant, marker, str(writer.fileno())]
+                        for marker, writer in zip(children, writers)]
             supervisor = [sys.executable, '-c', 'import time; time.sleep(8)']
             started, outcomes = queue.Queue(), queue.Queue()
             release = threading.Event()
@@ -98,7 +105,8 @@ class OwnerTests(unittest.TestCase):
                 return process
             def run_owner():
                 try:
-                    outcomes.put(run_owned_services(supervisor, services, env={}, timeout=6))
+                    outcomes.put(run_owned_services(supervisor, services, env={}, timeout=6,
+                        service_pass_fds=tuple((writer.fileno(),) for writer in writers)))
                 except BaseException as exc:
                     outcomes.put(exc)
             with patch('langchain_service_owner.subprocess.Popen', side_effect=launch):
@@ -106,6 +114,8 @@ class OwnerTests(unittest.TestCase):
                 thread.start()
                 try:
                     process = started.get(timeout=5)
+                    for writer in writers:
+                        writer.close()
                     # Its direct parent is this test process and wait is held,
                     # so its PID cannot be reused before this signal.
                     os.kill(process.pid, signal.SIGKILL)
@@ -118,6 +128,13 @@ class OwnerTests(unittest.TestCase):
                 raise result
             self.assertEqual(result[0], -signal.SIGKILL)
             self.assertEqual(result[1], (-signal.SIGKILL, -signal.SIGKILL))
+            with selectors.DefaultSelector() as selector:
+                for reader in readers:
+                    selector.register(reader, selectors.EVENT_READ)
+                ready = selector.select(timeout=0.5)
+                self.assertEqual(len(ready), 2, 'a fixture descendant still holds its pipe')
+                for key, _ in ready:
+                    self.assertEqual(os.read(key.fd, 1), b'')
             time.sleep(2.2)
             self.assertFalse(any(Path(path).exists() for path in children))
 
