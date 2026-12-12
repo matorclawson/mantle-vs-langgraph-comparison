@@ -1,6 +1,6 @@
 # Keeper ownership design, pending qualification
 
-This is a design for the experimental control, not authorization to run the evaluator. The keeper implements an optional bounded pre-fork READY and RELEASE exchange; the rest of this protocol is not implemented. A process group is not a process-tree boundary on macOS: a descendant may create another session, and a group leader or owner can be killed. A living keeper addresses PID reuse while it remains alive; it does not establish containment on its own.
+This is a design for the experimental control, not authorization to run the evaluator. The keeper implements an optional bounded pre-fork READY and RELEASE exchange and monitors the owner channel thereafter; the rest of this protocol is not implemented. A process group is not a process-tree boundary on macOS: a descendant may create another session, and a group leader or owner can be killed. A living keeper addresses PID reuse while it remains alive; it does not establish containment on its own.
 
 ## Ownership and handoff
 

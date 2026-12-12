@@ -68,23 +68,34 @@ def main():
         control_fd = int(sys.argv[3])
         if control_fd == status_fd:
             raise ValueError('Control and status descriptors must differ')
-        try:
-            timeout = float(sys.argv[4])
-            write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
-            await_release(control_fd, timeout)
-        finally:
-            os.close(control_fd)
+        timeout = float(sys.argv[4])
+        write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
+        await_release(control_fd, timeout)
         command = sys.argv[5:]
     else:
+        control_fd = None
         command = sys.argv[2:]
     child = os.fork()
     if child == 0:
         try:
             os.close(status_fd)
+            if control_fd is not None:
+                os.close(control_fd)
             os.execvpe(command[0], command, os.environ)
         except BaseException:
             os._exit(127)
-    _, status = os.waitpid(child, 0)
+    if control_fd is None:
+        _, status = os.waitpid(child, 0)
+    else:
+        with selectors.DefaultSelector() as selector:
+            selector.register(control_fd, selectors.EVENT_READ)
+            while True:
+                if selector.select(.05):
+                    # EOF or any unexpected control input revokes ownership.
+                    os.killpg(os.getpgrp(), signal.SIGKILL)
+                pid, status = os.waitpid(child, os.WNOHANG)
+                if pid == child:
+                    break
     record = (json.dumps({'returncode': os.waitstatus_to_exitcode(status)}) + '\n').encode()
     try:
         write_status(status_fd, record, 2)
@@ -94,8 +105,13 @@ def main():
         os.killpg(os.getpgrp(), signal.SIGKILL)
         raise
     os.close(status_fd)
-    while True:
-        signal.pause()
+    if control_fd is None:
+        while True:
+            signal.pause()
+    with selectors.DefaultSelector() as selector:
+        selector.register(control_fd, selectors.EVENT_READ)
+        selector.select()
+        os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
 if __name__ == '__main__':
