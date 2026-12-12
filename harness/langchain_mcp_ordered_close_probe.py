@@ -18,6 +18,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.streamable_http import GET_STREAM_KEY
 from shared_mcp_server.server import app, authenticated_http_app
+from shared_mock_data import data as mock_data
 from harness.langchain_mcp_close_diagnostic import ErrorCounter
 
 
@@ -70,6 +71,9 @@ async def observe(timeout=15):
                                 transport = manager._server_instances[session_id]
                                 while GET_STREAM_KEY not in transport._request_streams:
                                     await asyncio.sleep(0.01)
+                                result = await session.call_tool('get_accounts', {'customer_id': 'CUST_001'})
+                                if result.isError or result.structuredContent != {'accounts': mock_data.ACCOUNTS}:
+                                    raise RuntimeError('Mock tool response mismatch')
                         while GET_STREAM_KEY in transport._request_streams:
                             await asyncio.sleep(0.01)
                         if task.done() or session_id not in manager._server_instances:
@@ -82,7 +86,7 @@ async def observe(timeout=15):
                     await task
     finally:
         logger.removeHandler(handler)
-    return {'get_observed_then_removed': True, 'session_removed': True,
+    return {'mock_tool_response_matched': True, 'get_observed_then_removed': True, 'session_removed': True,
             'server_task_returned': True, 'server_error_count': handler.count}
 
 
