@@ -155,6 +155,32 @@ class OwnerTests(unittest.TestCase):
                                    receipt_path=receipt)
             self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
 
+    def test_exited_leader_group_signal_closes_fixture_descendant_pipe(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory, ExitStack() as stack:
+            read_fd, write_fd = os.pipe()
+            reader = stack.enter_context(os.fdopen(read_fd, 'rb', buffering=0))
+            writer = stack.enter_context(os.fdopen(write_fd, 'wb', buffering=0))
+            ready = str(Path(directory) / 'child-ready')
+            child = 'import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(2)'
+            leader = ('import pathlib,subprocess,sys,time; '
+                      'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2]], '
+                      'pass_fds=(int(sys.argv[3]),)); '
+                      'p=pathlib.Path(sys.argv[2]); deadline=time.monotonic()+3; '
+                      '\nwhile not p.exists() and time.monotonic()<deadline: time.sleep(.01)\n'
+                      'assert p.exists(); print("READY",flush=True)')
+            first = [sys.executable, '-c', leader, child, ready, str(writer.fileno())]
+            second = [sys.executable, '-c', 'import time; time.sleep(.3); print("READY",flush=True); time.sleep(30)']
+            receipt = Path(directory) / 'receipt.json'
+            with self.assertRaisesRegex(RuntimeError, 'leader-exited'):
+                run_owned_services([sys.executable, '-c', 'pass'], [first, second], env={}, timeout=5,
+                    service_pass_fds=((writer.fileno(),), ()), receipt_path=receipt)
+            writer.close()
+            with selectors.DefaultSelector() as selector:
+                selector.register(reader, selectors.EVENT_READ)
+                self.assertTrue(selector.select(.5), 'fixture descendant still holds its pipe')
+                self.assertEqual(os.read(reader.fileno(), 1), b'')
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
+
     def test_readiness_timeout_prevents_supervisor_start(self):
         command = [sys.executable, '-c', 'import time; time.sleep(30)']
         with self.assertRaises(TimeoutError):

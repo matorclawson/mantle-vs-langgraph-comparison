@@ -54,10 +54,15 @@ def write_startup(fd, data, deadline):
             offset += count
 
 
+def service_exited(process):
+    """Observe exit without reaping the owned leader or releasing its PID."""
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
 def wait_mcp_ready(process, port, capability, deadline):
     """Require unauthenticated refusal and authenticated success on loopback."""
     while True:
-        if process.poll() is not None:
+        if service_exited(process):
             raise RuntimeError('MCP exited during startup')
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -149,6 +154,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         raise ValueError('Expected two valid service descriptor lists')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
+    if any(not hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT')):
+        raise RuntimeError('Non-reaping service observation is unavailable')
     if receipt_path is not None:
         write_receipt(receipt_path, {'state': 'unknown'}, initial=True)
     services = []
@@ -185,14 +192,14 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                     valid = False
             if not valid:
                 raise RuntimeError('Service failed readiness')
-        if any(service.poll() is not None for service in services):
+        if any(service_exited(service) for service in services):
             raise RuntimeError('A service exited before supervisor launch')
         supervisor = subprocess.Popen(supervisor_argv, env=env, start_new_session=True,
                                       stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
         while True:
-            if any(service.poll() is not None for service in services):
+            if any(service_exited(service) for service in services):
                 raise RuntimeError('A service exited while the supervisor was running')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -202,7 +209,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                 break
             except subprocess.TimeoutExpired:
                 continue
-        if any(service.poll() is not None for service in services):
+        if any(service_exited(service) for service in services):
             raise RuntimeError('A service exited before supervisor completion')
         if result == 0:
             for service, protocol in zip(services, service_protocols):
@@ -226,12 +233,17 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         cleanup_errors = []
         for process in ([supervisor] if supervisor is not None else []) + services:
             try:
-                status = process.poll()
-                if status is None:
+                if process in gracefully_stopped:
+                    continue
+                if process in services:
+                    if service_exited(process):
+                        cleanup_errors.append(('leader-exited', process.pid,
+                                               RuntimeError('group teardown unverified')))
+                    # The direct child has not been reaped, so its PID cannot
+                    # be reused before this group signal, even if it exited.
                     os.killpg(process.pid, signal.SIGKILL)
-                elif process in services and process not in gracefully_stopped:
-                    cleanup_errors.append(('leader-exited', process.pid,
-                                           RuntimeError('group teardown unverified')))
+                elif process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             except OSError as exc:
