@@ -1,0 +1,55 @@
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from langchain_peer_identity import observe_peer
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'requires macOS peer tokens')
+class PeerIdentityTests(unittest.TestCase):
+    def test_current_process_peer_has_kernel_resolved_executable(self):
+        left, right = socket.socketpair()
+        try:
+            observed = observe_peer(left)
+            self.assertEqual(observed.pid, os.getpid())
+            self.assertGreater(observed.pidversion, 0)
+            self.assertTrue(os.path.isfile(observed.executable))
+            self.assertTrue(os.access(observed.executable, os.X_OK))
+        finally:
+            left.close()
+            right.close()
+
+    def test_peer_connecting_after_exec_has_child_identity(self):
+        with tempfile.TemporaryDirectory(prefix='peer-') as directory:
+            path = os.path.join(directory, 's')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(path)
+                server.listen(1)
+                server.settimeout(5)
+                code = ('import socket,sys; s=socket.socket(socket.AF_UNIX); '
+                        's.connect(sys.argv[1]); s.sendall(b"R"); s.recv(1)')
+                child = subprocess.Popen([sys.executable, '-I', '-B', '-c', code, path], env={})
+                try:
+                    with server.accept()[0] as peer:
+                        peer.settimeout(5)
+                        self.assertEqual(peer.recv(1), b'R')
+                        observed = observe_peer(peer)
+                        self.assertEqual(observed.pid, child.pid)
+                        self.assertGreater(observed.pidversion, 0)
+                        self.assertTrue(os.path.isfile(observed.executable))
+                        peer.sendall(b'X')
+                        self.assertEqual(child.wait(timeout=5), 0)
+                        with self.assertRaises(OSError):
+                            observe_peer(peer)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=5)
+
+    def test_rejects_non_unix_socket(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            with self.assertRaises(ValueError):
+                observe_peer(sock)
