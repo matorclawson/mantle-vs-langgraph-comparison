@@ -54,9 +54,24 @@ def write_startup(fd, data, deadline):
             offset += count
 
 
-def service_exited(process):
+def service_status(process):
     """Observe exit without reaping the owned leader or releasing its PID."""
-    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+
+def service_exited(process):
+    return service_status(process) is not None
+
+
+def wait_service_status(process, deadline):
+    while True:
+        status = service_status(process)
+        if status is not None:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('Worker shutdown timed out')
+        time.sleep(min(.02, remaining))
 
 
 def wait_mcp_ready(process, port, capability, deadline):
@@ -154,7 +169,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         raise ValueError('Expected two valid service descriptor lists')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
-    if any(not hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT')):
+    if any(not hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT', 'CLD_EXITED')):
         raise RuntimeError('Non-reaping service observation is unavailable')
     if receipt_path is not None:
         write_receipt(receipt_path, {'state': 'unknown'}, initial=True)
@@ -224,8 +239,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                 record = read_record(service.stdout, remaining)
                 if not isinstance(record, dict) or record.get('state') != 'stopped':
                     raise RuntimeError('Worker did not report shutdown')
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or service.wait(timeout=remaining) != 0:
+                status = wait_service_status(service, deadline)
+                if status.si_code != os.CLD_EXITED or status.si_status != 0:
                     raise RuntimeError('Worker did not exit successfully')
                 shutdown_records.append(record)
                 gracefully_stopped.add(service)
@@ -233,10 +248,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         cleanup_errors = []
         for process in ([supervisor] if supervisor is not None else []) + services:
             try:
-                if process in gracefully_stopped:
-                    continue
                 if process in services:
-                    if service_exited(process):
+                    if service_exited(process) and process not in gracefully_stopped:
                         cleanup_errors.append(('leader-exited', process.pid,
                                                RuntimeError('group teardown unverified')))
                     # The direct child has not been reaped, so its PID cannot

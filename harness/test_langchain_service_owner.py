@@ -131,10 +131,13 @@ class OwnerTests(unittest.TestCase):
             with selectors.DefaultSelector() as selector:
                 for reader in readers:
                     selector.register(reader, selectors.EVENT_READ)
-                ready = selector.select(timeout=0.5)
-                self.assertEqual(len(ready), 2, 'a fixture descendant still holds its pipe')
-                for key, _ in ready:
-                    self.assertEqual(os.read(key.fd, 1), b'')
+                deadline = time.monotonic() + .5
+                while selector.get_map():
+                    ready = selector.select(timeout=max(0, deadline - time.monotonic()))
+                    self.assertTrue(ready, 'a fixture descendant still holds its pipe')
+                    for key, _ in ready:
+                        self.assertEqual(os.read(key.fd, 1), b'')
+                        selector.unregister(key.fileobj)
             time.sleep(2.2)
             self.assertFalse(any(Path(path).exists() for path in children))
 
@@ -231,7 +234,9 @@ class OwnerTests(unittest.TestCase):
 
     def test_worker_json_readiness_and_binding_input(self):
         worker = [sys.executable, '-c',
-                  'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
+                  'import json,subprocess,sys,time; '
+                  'subprocess.Popen([sys.executable,"-c","import time; time.sleep(8)"],stdout=subprocess.DEVNULL); '
+                  'assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
                   'print(json.dumps({"state":"ready"}),flush=True); sys.stdin.read(); '
                   'print(json.dumps({"state":"stopped","usage":"x"*8000}),flush=True)']
         other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
@@ -279,7 +284,9 @@ class OwnerTests(unittest.TestCase):
     def test_receipt_retains_worker_record_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
             receipt = Path(directory) / 'receipt.json'
-            worker = [sys.executable, '-c', 'import sys; sys.stdin.readline(); '
+            worker = [sys.executable, '-c', 'import subprocess,sys; '
+                      'subprocess.Popen([sys.executable,"-c","import time; time.sleep(8)"],stdout=subprocess.DEVNULL); '
+                      'sys.stdin.readline(); '
                       'print("{\\"state\\":\\"ready\\"}",flush=True); sys.stdin.read(); '
                       'print("{\\"state\\":\\"stopped\\",\\"conversations\\":1}",flush=True)']
             other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
@@ -292,6 +299,20 @@ class OwnerTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 run_owned_services([], [other, worker], env={}, timeout=5, receipt_path=receipt)
             self.assertEqual(json.loads(receipt.read_text()), evidence)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS empty zombie process group behavior')
+    def test_empty_graceful_worker_group_refuses_permission_error(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            receipt = Path(directory) / 'receipt.json'
+            worker = [sys.executable, '-c', 'import sys; sys.stdin.readline(); '
+                      'print("{\\"state\\":\\"ready\\"}",flush=True); sys.stdin.read(); '
+                      'print("{\\"state\\":\\"stopped\\"}",flush=True)']
+            other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+            with self.assertRaisesRegex(RuntimeError, 'PermissionError'):
+                run_owned_services([sys.executable, '-c', 'pass'], [other, worker], env={}, timeout=5,
+                    service_inputs=(None, b'{}\n'), service_protocols=('line', 'worker-json'),
+                    receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
 
     def test_receipt_stays_unknown_when_startup_fails(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
