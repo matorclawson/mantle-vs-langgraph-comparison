@@ -179,6 +179,16 @@ class OwnerTests(unittest.TestCase):
                 run_owned_services([sys.executable, '-c', 'pass'], [first, second], env={}, timeout=5)
             self.assertFalse(marker.exists())
 
+    def test_first_service_exit_during_second_startup_prevents_supervisor(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            marker = Path(directory) / 'supervisor-started'
+            first = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(.05)']
+            second = [sys.executable, '-c', 'import time; time.sleep(.3); print("READY",flush=True); time.sleep(30)']
+            supervisor = [sys.executable, '-c', 'import pathlib,sys; pathlib.Path(sys.argv[1]).touch()', str(marker)]
+            with self.assertRaisesRegex(RuntimeError, 'leader-exited'):
+                run_owned_services(supervisor, [first, second], env={}, timeout=5)
+            self.assertFalse(marker.exists())
+
     def test_worker_json_readiness_and_binding_input(self):
         worker = [sys.executable, '-c',
                   'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '

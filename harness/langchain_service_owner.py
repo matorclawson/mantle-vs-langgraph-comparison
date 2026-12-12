@@ -185,6 +185,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                     valid = False
             if not valid:
                 raise RuntimeError('Service failed readiness')
+        if any(service.poll() is not None for service in services):
+            raise RuntimeError('A service exited before supervisor launch')
         supervisor = subprocess.Popen(supervisor_argv, env=env, start_new_session=True,
                                       stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL,
