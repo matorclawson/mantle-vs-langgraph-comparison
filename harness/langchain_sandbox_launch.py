@@ -4,15 +4,74 @@ This is transport only: a successful launch is not sandbox qualification and
 this module deliberately provides no entry point for the joined evaluator.
 """
 import json
+import os
 from pathlib import Path
+import selectors
+import signal
 import socket
 import subprocess
+import time
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 
 from langchain_sandbox_profile import profile_for_loopback_ports
 from reserved_listener import JOINED_ROLES, validate_joined_listeners
 
 SANDBOX_EXEC = '/usr/bin/sandbox-exec'
+OUTPUT_LIMIT = 65536
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+    stdout_truncated: bool
+    stderr_truncated: bool
+
+
+def _run_bounded(argv, *, env, pass_fds, timeout):
+    """Capture bounded streams and terminate the owned group on every exit."""
+    process = subprocess.Popen(argv, env=env, pass_fds=pass_fds, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    streams = {'stdout': bytearray(), 'stderr': bytearray()}
+    truncated = {'stdout': False, 'stderr': False}
+    deadline = time.monotonic() + timeout
+    try:
+        with selectors.DefaultSelector() as selector:
+            for name in streams:
+                pipe = getattr(process, name)
+                os.set_blocking(pipe.fileno(), False)
+                selector.register(pipe, selectors.EVENT_READ, name)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                for key, _ in selector.select(remaining):
+                    data = os.read(key.fileobj.fileno(), 16384)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        continue
+                    name = key.data
+                    room = OUTPUT_LIMIT - len(streams[name])
+                    streams[name].extend(data[:room])
+                    truncated[name] |= len(data) > room
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            process.wait(timeout=remaining)
+        return ProbeResult(process.returncode, bytes(streams['stdout']), bytes(streams['stderr']),
+                           truncated['stdout'], truncated['stderr'])
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=2)
+        finally:
+            process.stdout.close()
+            process.stderr.close()
 
 
 def launch_probe(python, probe, listeners, *, env, timeout):
@@ -33,10 +92,9 @@ def launch_probe(python, probe, listeners, *, env, timeout):
     # A fixed probe is essential: callers cannot use this transport to run the evaluator.
     if probe != Path(__file__).with_name('langchain_sandbox_probe.py').resolve():
         raise ValueError('Only the fixed qualification probe may be launched')
-    return subprocess.run([SANDBOX_EXEC, '-p', profile, str(python), '-I', '-B', str(probe),
-                           json.dumps(mapping, sort_keys=True)], env=env,
-                          pass_fds=tuple(mapping.values()), capture_output=True,
-                          timeout=timeout, check=False, start_new_session=True)
+    return _run_bounded([SANDBOX_EXEC, '-p', profile, str(python), '-I', '-B', str(probe),
+                         json.dumps(mapping, sort_keys=True)], env=env,
+                        pass_fds=tuple(mapping.values()), timeout=timeout)
 
 
 @contextmanager
