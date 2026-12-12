@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import logging
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -37,3 +38,26 @@ class SessionClassificationTests(unittest.TestCase):
             with self.subTest(error=error):
                 self.assertEqual(self.classify(error=error),
                                  (1, {'outcome': 'unknown', 'error_type': type(error).__name__}))
+
+
+class StartupFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_early_server_exit_closes_listener_and_removes_handler(self):
+        logger = logging.getLogger('mcp.server.streamable_http')
+        handlers_before = list(logger.handlers)
+
+        class FailedServer:
+            started = False
+            should_exit = False
+            listener = None
+
+            async def serve(self, sockets):
+                self.listener = sockets[0]
+
+        server = FailedServer()
+        with patch.object(diagnostic.uvicorn, 'Server', return_value=server):
+            with self.assertRaisesRegex(RuntimeError, 'exited before readiness'):
+                await diagnostic.observe()
+        self.assertTrue(server.should_exit)
+        self.assertIsNotNone(server.listener)
+        self.assertEqual(server.listener.fileno(), -1)
+        self.assertEqual(logger.handlers, handlers_before)
