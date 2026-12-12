@@ -1,5 +1,5 @@
 """Own a duplicate of a caller-reserved loopback socket for a child service."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import socket
 
 
@@ -45,3 +45,16 @@ def validate_joined_listeners(listeners):
         addresses.add(address)
     if len(addresses) != len(JOINED_ROLES):
         raise ValueError('Fixture listener addresses must be distinct')
+
+
+@contextmanager
+def reserve_joined_listeners():
+    """Hold six bound sockets until the caller exits, including on failure."""
+    with ExitStack() as stack:
+        listeners = {}
+        for role in sorted(JOINED_ROLES):
+            listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            listener.bind(('127.0.0.1', 0))
+            listeners[role] = listener
+        validate_joined_listeners(listeners)
+        yield listeners

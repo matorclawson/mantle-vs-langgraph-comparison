@@ -2,10 +2,27 @@ import socket
 import unittest
 from contextlib import ExitStack
 
-from reserved_listener import JOINED_ROLES, validate_joined_listeners, service_listener
+from reserved_listener import JOINED_ROLES, validate_joined_listeners, service_listener, reserve_joined_listeners
+from langchain_sandbox_profile import profile_for_loopback_ports
 
 
 class ListenerValidationTests(unittest.TestCase):
+    def test_reservations_bind_profile_and_close_after_failure(self):
+        held = None
+        with self.assertRaisesRegex(RuntimeError, 'fixture failure'):
+            with reserve_joined_listeners() as listeners:
+                held = list(listeners.values())
+                ports = [sock.getsockname()[1] for sock in held]
+                self.assertEqual(len(set(ports)), 6)
+                profile = profile_for_loopback_ports(ports)
+                for port in ports:
+                    self.assertIn(f'localhost:{port}', profile)
+                    with socket.socket() as competing:
+                        with self.assertRaises(OSError):
+                            competing.bind(('127.0.0.1', port))
+                raise RuntimeError('fixture failure')
+        self.assertTrue(all(sock.fileno() == -1 for sock in held))
+
     def test_six_bound_ports_and_rejections(self):
         with ExitStack() as stack:
             listeners = {}
