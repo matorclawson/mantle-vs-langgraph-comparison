@@ -32,6 +32,8 @@ class ProbeResult:
 
 def _run_bounded(argv, *, env, pass_fds, timeout):
     """Capture bounded streams and terminate the owned group on every exit."""
+    if any(not hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT', 'CLD_EXITED')):
+        raise RuntimeError('Non-reaping child observation is unavailable')
     process = subprocess.Popen(argv, env=env, pass_fds=pass_fds, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
     streams = {'stdout': bytearray(), 'stderr': bytearray()}
@@ -56,22 +58,29 @@ def _run_bounded(argv, *, env, pass_fds, timeout):
                     room = OUTPUT_LIMIT - len(streams[name])
                     streams[name].extend(data[:room])
                     truncated[name] |= len(data) > room
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(argv, timeout)
-            process.wait(timeout=remaining)
-        return ProbeResult(process.returncode, bytes(streams['stdout']), bytes(streams['stderr']),
+            while True:
+                status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if status is not None:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                time.sleep(min(.02, remaining))
+        returncode = status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
+        return ProbeResult(returncode, bytes(streams['stdout']), bytes(streams['stderr']),
                            truncated['stdout'], truncated['stderr'])
     finally:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=2)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         finally:
-            process.stdout.close()
-            process.stderr.close()
+            try:
+                process.wait(timeout=2)
+            finally:
+                process.stdout.close()
+                process.stderr.close()
 
 
 def launch_probe(python, probe, listeners, *, env, timeout):
