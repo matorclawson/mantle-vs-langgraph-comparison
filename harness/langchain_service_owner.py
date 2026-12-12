@@ -108,7 +108,7 @@ def write_receipt(path, value, *, initial=False):
 def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                        service_pass_fds=((), ()), service_inputs=(None, None),
                        service_protocols=('line', 'line'), mcp_readiness=None,
-                       receipt_path=None):
+                       receipt_path=None, service_envs=None, service_cwds=None):
     """Own two direct service children until the direct supervisor exits.
 
     Services must write READY followed by a newline. This prototype
@@ -116,6 +116,19 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     """
     if len(service_argvs) != 2:
         raise ValueError('Expected exactly two services')
+    if service_envs is None:
+        service_envs = (env, env)
+    if (not isinstance(service_envs, (tuple, list)) or len(service_envs) != 2
+            or any(not isinstance(item, dict) or any(not isinstance(k, str) or not isinstance(v, str)
+                                                      for k, v in item.items()) for item in service_envs)):
+        raise ValueError('Expected two explicit service environments')
+    if service_cwds is None:
+        service_cwds = (None, None)
+    if (not isinstance(service_cwds, (tuple, list)) or len(service_cwds) != 2
+            or any(cwd is not None and (not isinstance(cwd, (str, Path)) or not Path(cwd).is_absolute()
+                                        or Path(cwd).resolve() != Path(cwd) or not Path(cwd).is_dir())
+                   for cwd in service_cwds)):
+        raise ValueError('Expected two unredirected absolute service working directories')
     if (not isinstance(service_inputs, (tuple, list)) or len(service_inputs) != 2
             or any(value is not None and (not isinstance(value, bytes) or len(value) > 4096)
                    for value in service_inputs)
@@ -143,8 +156,9 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     shutdown_records = []
     deadline = time.monotonic() + timeout
     try:
-        for argv, fds, service_input in zip(service_argvs, service_pass_fds, service_inputs):
-            services.append(subprocess.Popen(argv, env=env, start_new_session=True,
+        for argv, fds, service_input, service_env, cwd in zip(
+                service_argvs, service_pass_fds, service_inputs, service_envs, service_cwds):
+            services.append(subprocess.Popen(argv, env=service_env, cwd=cwd, start_new_session=True,
                                              pass_fds=tuple(fds),
                                              stdin=subprocess.PIPE if service_input is not None else subprocess.DEVNULL,
                                              stdout=subprocess.PIPE,

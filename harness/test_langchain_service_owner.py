@@ -145,6 +145,31 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(children, (-signal.SIGKILL, 0))
         self.assertEqual(records, ({'state': 'stopped', 'usage': 'x' * 8000},))
 
+    def test_each_service_receives_only_its_environment_and_working_directory(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            first, second = Path(directory) / 'mcp', Path(directory) / 'worker'
+            first.mkdir()
+            second.mkdir()
+            script = ('import os,sys,time; assert os.getcwd()==sys.argv[1]; '
+                      'assert os.environ.get("SERVICE_ID")==sys.argv[2]; '
+                      'assert "SUPERVISOR_ONLY" not in os.environ; '
+                      'print("READY",flush=True); time.sleep(30)')
+            services = [[sys.executable, '-c', script, str(path), role]
+                        for path, role in ((first, 'mcp'), (second, 'worker'))]
+            supervisor = [sys.executable, '-c',
+                          'import os; assert os.environ["SUPERVISOR_ONLY"]=="yes"; '
+                          'assert "SERVICE_ID" not in os.environ']
+            result, _, _ = run_owned_services(supervisor, services,
+                env={'SUPERVISOR_ONLY': 'yes'}, timeout=5,
+                service_envs=({'SERVICE_ID': 'mcp'}, {'SERVICE_ID': 'worker'}),
+                service_cwds=(first, second))
+            self.assertEqual(result, 0)
+
+    def test_invalid_service_working_directory_is_rejected_before_launch(self):
+        with self.assertRaises(ValueError):
+            run_owned_services(['/does/not/exist'], [['/does/not/exist']] * 2,
+                               env={}, timeout=5, service_cwds=('relative', None))
+
     def test_worker_missing_shutdown_record_is_refused(self):
         worker = [sys.executable, '-c',
                   'import sys; sys.stdin.readline(); print("{\\"state\\":\\"ready\\"}",flush=True); '
