@@ -75,6 +75,44 @@ class SandboxLaunchTests(unittest.TestCase):
             if write_fd >= 0:
                 os.close(write_fd)
 
+    def test_normal_exit_kills_same_group_descendant(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            child = ('import os,time; fd=int(os.environ["PROBE_FD"]); '
+                     'os.write(fd,b"ready"); time.sleep(2); os.write(fd,b"alive")')
+            parent = ('import os,subprocess,sys; fd=int(os.environ["PROBE_FD"]); '
+                      'subprocess.Popen([sys.executable,"-c",sys.argv[1]],pass_fds=(fd,), '
+                      'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); '
+                      'os.read(int(os.environ["SYNC_FD"]),1)')
+            sync_read, sync_write = os.pipe()
+            try:
+                # Release the parent only after the child has actually started.
+                import threading
+                seen = []
+                def release():
+                    seen.append(os.read(read_fd, 5))
+                    os.write(sync_write, b'x')
+                thread = threading.Thread(target=release, daemon=True)
+                thread.start()
+                result = _run_bounded([sys.executable, '-c', parent, child],
+                    env={'PROBE_FD': str(write_fd), 'SYNC_FD': str(sync_read)},
+                    pass_fds=(write_fd, sync_read), timeout=5)
+                thread.join(timeout=1)
+                self.assertEqual(seen, [b'ready'])
+                self.assertEqual(result.returncode, 0)
+            finally:
+                os.close(sync_read)
+                os.close(sync_write)
+            os.close(write_fd)
+            write_fd = -1
+            ready, _, _ = select.select([read_fd], [], [], 3)
+            self.assertTrue(ready, 'descendant retained its pipe after normal exit')
+            self.assertEqual(os.read(read_fd, 16), b'', 'descendant survived to emit its marker')
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
 
 if __name__ == '__main__':
     unittest.main()
