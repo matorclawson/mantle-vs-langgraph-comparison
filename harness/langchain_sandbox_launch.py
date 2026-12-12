@@ -10,6 +10,7 @@ import selectors
 import signal
 import socket
 import subprocess
+import sys
 import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -31,56 +32,93 @@ class ProbeResult:
 
 
 def _run_bounded(argv, *, env, pass_fds, timeout):
-    """Capture bounded streams and terminate the owned group on every exit."""
-    if any(not hasattr(os, name) for name in ('waitid', 'P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT', 'CLD_EXITED')):
-        raise RuntimeError('Non-reaping child observation is unavailable')
-    process = subprocess.Popen(argv, env=env, pass_fds=pass_fds, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, start_new_session=True)
+    """Capture bounded streams while an owned living keeper anchors the group.
+
+    This remains an experimental same-group transport, not whole-tree containment.
+    """
+    status_r, status_w = os.pipe()
+    control_r, control_w = os.pipe()
+    process = None
     streams = {'stdout': bytearray(), 'stderr': bytearray()}
     truncated = {'stdout': False, 'stderr': False}
+    status_data = bytearray()
+    ready = False
+    result = None
     deadline = time.monotonic() + timeout
     try:
+        keeper = Path(__file__).with_name('langchain_group_keeper.py')
+        descriptors = ','.join(map(str, pass_fds)) if pass_fds else '-'
+        command = [sys.executable, '-B', str(keeper), str(status_w), '--control',
+                   str(control_r), str(min(timeout, 60)), '--close-output',
+                   '--service-fds', descriptors, *argv]
+        process = subprocess.Popen(command, env=env,
+                                   pass_fds=(*pass_fds, status_w, control_r),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+        os.close(status_w); status_w = -1
+        os.close(control_r); control_r = -1
         with selectors.DefaultSelector() as selector:
             for name in streams:
                 pipe = getattr(process, name)
                 os.set_blocking(pipe.fileno(), False)
                 selector.register(pipe, selectors.EVENT_READ, name)
+            os.set_blocking(status_r, False)
+            selector.register(status_r, selectors.EVENT_READ, 'status')
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, timeout)
                 for key, _ in selector.select(remaining):
-                    data = os.read(key.fileobj.fileno(), 16384)
+                    data = os.read(key.fd, 16384)
                     if not data:
                         selector.unregister(key.fileobj)
                         continue
-                    name = key.data
-                    room = OUTPUT_LIMIT - len(streams[name])
-                    streams[name].extend(data[:room])
-                    truncated[name] |= len(data) > room
-            while True:
-                status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                if status is not None:
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(argv, timeout)
-                time.sleep(min(.02, remaining))
-        returncode = status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
-        return ProbeResult(returncode, bytes(streams['stdout']), bytes(streams['stderr']),
+                    if key.data == 'status':
+                        status_data.extend(data)
+                        if len(status_data) > 4096:
+                            raise RuntimeError('Keeper status exceeds limit')
+                        while b'\n' in status_data:
+                            line, _, rest = status_data.partition(b'\n')
+                            status_data = bytearray(rest)
+                            record = json.loads(line)
+                            if not ready:
+                                if record != {'state': 'ready', 'version': 1}:
+                                    raise RuntimeError('Keeper readiness invalid')
+                                os.write(control_w, b'RELEASE\n')
+                                ready = True
+                            else:
+                                if result is not None or set(record) not in ({'returncode'}, {'returncode', 'exec_failed'}):
+                                    raise RuntimeError('Keeper exit status invalid')
+                                if type(record['returncode']) is not int or record.get('exec_failed'):
+                                    raise RuntimeError('Probe exec failed or exit status invalid')
+                                result = record['returncode']
+                    else:
+                        name = key.data
+                        room = OUTPUT_LIMIT - len(streams[name])
+                        streams[name].extend(data[:room])
+                        truncated[name] |= len(data) > room
+        if not ready or result is None or status_data:
+            raise RuntimeError('Keeper status incomplete')
+        return ProbeResult(result, bytes(streams['stdout']), bytes(streams['stderr']),
                            truncated['stdout'], truncated['stderr'])
     finally:
         try:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if process is not None:
+                try:
+                    # Keep the direct child unreaped until its anchored group is signaled.
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         finally:
-            try:
-                process.wait(timeout=2)
-            finally:
-                process.stdout.close()
-                process.stderr.close()
+            for fd in (status_r, status_w, control_r, control_w):
+                if fd >= 0:
+                    os.close(fd)
+            if process is not None:
+                try:
+                    process.wait(timeout=2)
+                finally:
+                    process.stdout.close()
+                    process.stderr.close()
 
 
 def launch_probe(python, probe, listeners, *, env, timeout):

@@ -45,6 +45,10 @@ class SandboxLaunchTests(unittest.TestCase):
             with inherited_listeners({'worker': 2}):
                 pass
 
+    def test_probe_exec_failure_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, 'Probe exec failed'):
+            _run_bounded(['/nonexistent-qualification-probe'], env={}, pass_fds=(), timeout=5)
+
     def test_output_is_bounded_and_truncation_explicit(self):
         result = _run_bounded([sys.executable, '-c',
             'import os; os.write(1,b"x"*70000); os.write(2,b"y"*70001)'],

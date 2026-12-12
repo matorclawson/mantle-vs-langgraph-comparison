@@ -85,6 +85,9 @@ def main():
     else:
         control_fd = None
         command = sys.argv[2:]
+    close_output = bool(command and command[0] == '--close-output')
+    if close_output:
+        command = command[1:]
     service_fds = []
     if command and command[0] == '--service-fds':
         if len(command) < 3:
@@ -140,6 +143,9 @@ def main():
             os._exit(127)
     try:
         os.close(exec_w)
+        if close_output:
+            os.close(1)
+            os.close(2)
         for fd in service_fds:
             os.close(fd)
         if control_fd is None:
