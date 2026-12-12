@@ -85,7 +85,8 @@ def main():
     if command and command[0] == '--service-fds':
         if len(command) < 3:
             raise ValueError('Expected service descriptor list and command')
-        service_fds = [int(value) for value in command[1].split(',')]
+        service_fds = ([] if command[1] == '-' else
+                       [int(value) for value in command[1].split(',')])
         if (len(set(service_fds)) != len(service_fds)
                 or any(fd < 3 or fd in (status_fd, control_fd) for fd in service_fds)):
             raise ValueError('Invalid service descriptor list')
