@@ -381,3 +381,40 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w, declared_r, declared_w, extra_r, extra_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_blocked_status_write_observes_owner_eof(self):
+        import importlib.util
+        import threading
+        import time
+        spec = importlib.util.spec_from_file_location('keeper_under_test', KEEPER)
+        keeper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(keeper)
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        errors = []
+        try:
+            os.set_blocking(status_w, False)
+            while True:
+                try:
+                    os.write(status_w, b'x' * 4096)
+                except BlockingIOError:
+                    break
+            def writer():
+                try:
+                    keeper.write_status(status_w, b'status\n', 5, control_r)
+                except Exception as exc:
+                    errors.append(exc)
+            thread = threading.Thread(target=writer)
+            thread.start()
+            time.sleep(.1)
+            self.assertTrue(thread.is_alive(), 'status write was not blocked')
+            os.close(control_w); control_w = -1
+            thread.join(timeout=1)
+            self.assertFalse(thread.is_alive(), 'owner EOF did not interrupt status write')
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], RuntimeError)
+            self.assertIn('owner channel', str(errors[0]))
+        finally:
+            for fd in (control_r, control_w, status_r, status_w):
+                if fd >= 0:
+                    os.close(fd)

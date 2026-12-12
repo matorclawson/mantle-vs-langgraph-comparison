@@ -36,7 +36,7 @@ def await_release(fd, timeout):
     raise ValueError('Invalid keeper release')
 
 
-def write_status(fd, data, timeout):
+def write_status(fd, data, timeout, control_fd=None):
     """Publish a bounded status record without waiting indefinitely."""
     if not 0 < timeout <= 60:
         raise ValueError('Invalid readiness timeout')
@@ -44,10 +44,17 @@ def write_status(fd, data, timeout):
     os.set_blocking(fd, False)
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_WRITE)
+        if control_fd is not None:
+            selector.register(control_fd, selectors.EVENT_READ)
         while data:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
+            if remaining <= 0:
                 raise TimeoutError('Keeper status write timed out')
+            events = selector.select(remaining)
+            if not events:
+                raise TimeoutError('Keeper status write timed out')
+            if any(key.fd == control_fd for key, _ in events):
+                raise RuntimeError('Keeper owner channel lost during status write')
             try:
                 written = os.write(fd, data)
             except BlockingIOError:
@@ -131,7 +138,7 @@ def main():
                     break
     record = (json.dumps({'returncode': os.waitstatus_to_exitcode(status)}) + '\n').encode()
     try:
-        write_status(status_fd, record, 2)
+        write_status(status_fd, record, 2, control_fd)
     except (OSError, RuntimeError, TimeoutError):
         # Retain the session anchor until the group is stopped. This does not
         # cover escaped descendants or establish verified teardown.
