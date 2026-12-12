@@ -189,6 +189,20 @@ class OwnerTests(unittest.TestCase):
                 run_owned_services(supervisor, [first, second], env={}, timeout=5)
             self.assertFalse(marker.exists())
 
+    def test_service_exit_stops_running_supervisor_and_leaves_unknown_receipt(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            root = Path(directory)
+            marker, receipt = root / 'supervisor-survived', root / 'receipt.json'
+            first = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(.2)']
+            second = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+            supervisor = [sys.executable, '-c', 'import pathlib,sys,time; time.sleep(1); '
+                          'pathlib.Path(sys.argv[1]).touch()', str(marker)]
+            with self.assertRaisesRegex(RuntimeError, 'leader-exited'):
+                run_owned_services(supervisor, [first, second], env={}, timeout=5, receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
+            time.sleep(1.1)
+            self.assertFalse(marker.exists())
+
     def test_worker_json_readiness_and_binding_input(self):
         worker = [sys.executable, '-c',
                   'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '

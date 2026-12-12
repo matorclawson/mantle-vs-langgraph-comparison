@@ -191,10 +191,19 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                                       stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise subprocess.TimeoutExpired(supervisor_argv, timeout)
-        result = supervisor.wait(timeout=remaining)
+        while True:
+            if any(service.poll() is not None for service in services):
+                raise RuntimeError('A service exited while the supervisor was running')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(supervisor_argv, timeout)
+            try:
+                result = supervisor.wait(timeout=min(.05, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if any(service.poll() is not None for service in services):
+            raise RuntimeError('A service exited before supervisor completion')
         if result == 0:
             for service, protocol in zip(services, service_protocols):
                 if protocol != 'worker-json':
