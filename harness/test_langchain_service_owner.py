@@ -55,6 +55,17 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             run_owned_services(['/does/not/exist'], [command, command], env={}, timeout=0.2)
 
+    def test_worker_json_readiness_and_binding_input(self):
+        worker = [sys.executable, '-c',
+                  'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
+                  'print(json.dumps({"state":"ready"}),flush=True); time.sleep(30)']
+        other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+        supervisor = [sys.executable, '-c', 'pass']
+        result, children = run_owned_services(supervisor, [other, worker], env={}, timeout=5,
+            service_inputs=(None, b'{"fixture":1}\n'), service_protocols=('line', 'worker-json'))
+        self.assertEqual(result, 0)
+        self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
+
     def test_each_service_inherits_its_reserved_listener(self):
         with socket.socket() as first, socket.socket() as second:
             first.bind(('127.0.0.1', 0))

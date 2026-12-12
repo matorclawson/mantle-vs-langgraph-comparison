@@ -1,5 +1,6 @@
 """Experimental direct-parent owner; not yet wired into the joined driver."""
 import os
+import json
 import selectors
 import signal
 import subprocess
@@ -29,7 +30,8 @@ def read_ready_line(fd, timeout):
 
 
 def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
-                       service_pass_fds=((), ())):
+                       service_pass_fds=((), ()), service_inputs=(None, None),
+                       service_protocols=('line', 'line')):
     """Own two direct service children until the direct supervisor exits.
 
     Services must write READY followed by a newline. This prototype
@@ -37,6 +39,12 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     """
     if len(service_argvs) != 2:
         raise ValueError('Expected exactly two services')
+    if (not isinstance(service_inputs, (tuple, list)) or len(service_inputs) != 2
+            or any(value is not None and (not isinstance(value, bytes) or len(value) > 4096)
+                   for value in service_inputs)
+            or not isinstance(service_protocols, (tuple, list)) or len(service_protocols) != 2
+            or any(value not in ('line', 'worker-json') for value in service_protocols)):
+        raise ValueError('Expected two service inputs and readiness protocols')
     if (not isinstance(service_pass_fds, (tuple, list)) or len(service_pass_fds) != 2
             or any(not isinstance(fds, (tuple, list)) or any(type(fd) is not int or fd < 3 for fd in fds)
                    or len(set(fds)) != len(fds) for fds in service_pass_fds)):
@@ -47,15 +55,29 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     supervisor = None
     deadline = time.monotonic() + timeout
     try:
-        for argv, fds in zip(service_argvs, service_pass_fds):
+        for argv, fds, service_input in zip(service_argvs, service_pass_fds, service_inputs):
             services.append(subprocess.Popen(argv, env=env, start_new_session=True,
                                              pass_fds=tuple(fds),
-                                             stdin=subprocess.DEVNULL,
+                                             stdin=subprocess.PIPE if service_input is not None else subprocess.DEVNULL,
                                              stdout=subprocess.PIPE,
                                              stderr=subprocess.DEVNULL))
-        for service in services:
+            if service_input is not None:
+                services[-1].stdin.write(service_input)
+                services[-1].stdin.flush()
+        for service, protocol in zip(services, service_protocols):
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or read_ready_line(service.stdout.fileno(), remaining) != b'READY':
+            if remaining <= 0:
+                raise RuntimeError('Service failed readiness')
+            line = read_ready_line(service.stdout.fileno(), remaining)
+            if protocol == 'line':
+                valid = line == b'READY'
+            else:
+                try:
+                    record = json.loads(line)
+                    valid = isinstance(record, dict) and record.get('state') == 'ready'
+                except (ValueError, UnicodeError):
+                    valid = False
+            if not valid:
                 raise RuntimeError('Service failed readiness')
         supervisor = subprocess.Popen(supervisor_argv, env=env, start_new_session=True,
                                       stdin=subprocess.DEVNULL,
@@ -75,5 +97,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         for process in ([supervisor] if supervisor is not None else []) + services:
             process.wait(timeout=2)
         for service in services:
+            if service.stdin is not None:
+                service.stdin.close()
             service.stdout.close()
     return result, tuple(service.returncode for service in services)
