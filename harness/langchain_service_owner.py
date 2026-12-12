@@ -6,6 +6,8 @@ import signal
 import subprocess
 import time
 import http.client
+from pathlib import Path
+import tempfile
 
 from adapter_mcp import _status
 from adapter_process import read_record
@@ -76,9 +78,37 @@ def wait_mcp_ready(process, port, capability, deadline):
             time.sleep(min(.05, remaining))
 
 
+def write_receipt(path, value, *, initial=False):
+    """Publish bounded owner evidence in a caller-owned, unredirected directory."""
+    path = Path(path)
+    if not path.is_absolute() or path.parent.resolve(strict=True) != path.parent or not path.parent.is_dir():
+        raise ValueError('Expected an absolute receipt path in an unredirected directory')
+    payload = (json.dumps(value, separators=(',', ':')) + '\n').encode()
+    if len(payload) > 4 * 1024 * 1024 + 4096:
+        raise ValueError('Owner receipt is too large')
+    if initial:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return
+    fd, temporary = tempfile.mkstemp(prefix='.owner-receipt-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                        service_pass_fds=((), ()), service_inputs=(None, None),
-                       service_protocols=('line', 'line'), mcp_readiness=None):
+                       service_protocols=('line', 'line'), mcp_readiness=None,
+                       receipt_path=None):
     """Own two direct service children until the direct supervisor exits.
 
     Services must write READY followed by a newline. This prototype
@@ -106,6 +136,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         raise ValueError('Expected two valid service descriptor lists')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
+    if receipt_path is not None:
+        write_receipt(receipt_path, {'state': 'unknown'}, initial=True)
     services = []
     supervisor = None
     shutdown_records = []
@@ -175,4 +207,8 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
             if service.stdin is not None:
                 service.stdin.close()
             service.stdout.close()
+    if receipt_path is not None:
+        write_receipt(receipt_path, {'state': 'finished', 'supervisor_returncode': result,
+                                   'service_returncodes': [service.returncode for service in services],
+                                   'worker_shutdown': shutdown_records})
     return result, tuple(service.returncode for service in services), tuple(shutdown_records)

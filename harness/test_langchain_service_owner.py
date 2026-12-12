@@ -1,10 +1,13 @@
 import signal
+import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
 from langchain_service_owner import read_ready_line, run_owned_services, write_startup
 from test_adapter_mcp import FAKE
@@ -94,6 +97,31 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run_owned_services([sys.executable, '-c', 'pass'], [other, worker], env={}, timeout=5,
                 service_inputs=(None, b'{}\n'), service_protocols=('line', 'worker-json'))
+
+    def test_receipt_retains_worker_record_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            receipt = Path(directory) / 'receipt.json'
+            worker = [sys.executable, '-c', 'import sys; sys.stdin.readline(); '
+                      'print("{\\"state\\":\\"ready\\"}",flush=True); sys.stdin.read(); '
+                      'print("{\\"state\\":\\"stopped\\",\\"conversations\\":1}",flush=True)']
+            other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+            run_owned_services([sys.executable, '-c', 'pass'], [other, worker], env={}, timeout=5,
+                service_inputs=(None, b'{}\n'), service_protocols=('line', 'worker-json'),
+                receipt_path=receipt)
+            evidence = json.loads(receipt.read_text())
+            self.assertEqual(evidence['worker_shutdown'], [{'state': 'stopped', 'conversations': 1}])
+            self.assertEqual(evidence['supervisor_returncode'], 0)
+            with self.assertRaises(FileExistsError):
+                run_owned_services([], [other, worker], env={}, timeout=5, receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), evidence)
+
+    def test_receipt_stays_unknown_when_startup_fails(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            receipt = Path(directory) / 'receipt.json'
+            with self.assertRaises(FileNotFoundError):
+                run_owned_services([], [['/does/not/exist'], ['/does/not/exist']],
+                                   env={}, timeout=5, receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
 
     def test_mcp_authenticated_readiness_with_reserved_listener(self):
         with socket.socket() as listener:
