@@ -5,6 +5,7 @@ identity, and kill/reap the owned group. It does not prevent session escape or
 survive its own owner's death safely.
 """
 import json
+import errno
 import os
 import signal
 import selectors
@@ -69,8 +70,6 @@ def main():
         if control_fd == status_fd:
             raise ValueError('Control and status descriptors must differ')
         timeout = float(sys.argv[4])
-        write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
-        await_release(control_fd, timeout)
         command = sys.argv[5:]
     else:
         control_fd = None
@@ -86,6 +85,27 @@ def main():
         for fd in service_fds:
             os.fstat(fd)
         command = command[2:]
+        # The descriptor directory must be available; an uninspectable process
+        # cannot use this experimental declared-descriptor mode.
+        allowed = {0, 1, 2, status_fd, *service_fds}
+        if control_fd is not None:
+            allowed.add(control_fd)
+        for name in os.listdir('/dev/fd'):
+            if not name.isdecimal():
+                raise RuntimeError('Unexpected descriptor directory entry')
+            fd = int(name)
+            if fd in allowed:
+                continue
+            try:
+                os.fstat(fd)
+            except OSError as exc:
+                if exc.errno == errno.EBADF:
+                    continue
+                raise
+            raise RuntimeError('Undeclared inherited descriptor')
+    if control_fd is not None:
+        write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
+        await_release(control_fd, timeout)
     child = os.fork()
     if child == 0:
         try:

@@ -358,3 +358,26 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_declared_mode_refuses_unlisted_descriptor_before_ready(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        declared_r, declared_w = os.pipe()
+        extra_r, extra_w = os.pipe()
+        process = None
+        try:
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '2', '--service-fds',
+                                        str(declared_w), sys.executable, '-c', 'pass'],
+                                       pass_fds=(control_r, status_w, declared_w, extra_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(status_w); status_w = -1
+            self.assertNotEqual(process.wait(timeout=3), 0)
+            self.assertEqual(os.read(status_r, 1), b'')
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w, declared_r, declared_w, extra_r, extra_w):
+                if fd >= 0:
+                    os.close(fd)
