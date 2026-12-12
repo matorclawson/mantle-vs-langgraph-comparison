@@ -16,6 +16,20 @@ PROBE = Path(__file__).with_name('langchain_sandbox_probe.py').resolve()
 
 
 class SandboxLaunchTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'),
+                         'requires macOS sandbox-exec')
+    def test_real_sandbox_descriptor_transport(self):
+        # This checks transport only; the probe does not test network denial.
+        with reserve_joined_listeners() as listeners:
+            ports = {role: sock.getsockname()[1] for role, sock in listeners.items()}
+            result = launch_probe(sys.executable, PROBE, listeners,
+                                  env={'PATH': '/usr/bin:/bin'}, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b'')
+            self.assertFalse(result.stdout_truncated or result.stderr_truncated)
+            self.assertEqual(json.loads(result.stdout),
+                             {'state': 'descriptors-only', 'ports': ports})
+
     def test_launch_holds_and_passes_exact_reservations(self):
         with reserve_joined_listeners() as listeners:
             ports = {role: sock.getsockname()[1] for role, sock in listeners.items()}
