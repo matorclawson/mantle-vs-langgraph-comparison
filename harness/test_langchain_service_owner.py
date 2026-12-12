@@ -57,9 +57,10 @@ class OwnerTests(unittest.TestCase):
     def test_supervisor_kill_reaps_both_direct_services(self):
         command = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
         supervisor = [sys.executable, '-c', 'import os,signal; os.kill(os.getpid(),signal.SIGKILL)']
-        result, children = run_owned_services(supervisor, [command, command], env={}, timeout=5)
+        result, children, records = run_owned_services(supervisor, [command, command], env={}, timeout=5)
         self.assertEqual(result, -signal.SIGKILL)
         self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
+        self.assertEqual(records, ())
 
     def test_supervisor_timeout_reaps_direct_services(self):
         command = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
@@ -76,13 +77,14 @@ class OwnerTests(unittest.TestCase):
         worker = [sys.executable, '-c',
                   'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
                   'print(json.dumps({"state":"ready"}),flush=True); sys.stdin.read(); '
-                  'print(json.dumps({"state":"stopped"}),flush=True)']
+                  'print(json.dumps({"state":"stopped","usage":"x"*8000}),flush=True)']
         other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
         supervisor = [sys.executable, '-c', 'pass']
-        result, children = run_owned_services(supervisor, [other, worker], env={}, timeout=5,
+        result, children, records = run_owned_services(supervisor, [other, worker], env={}, timeout=5,
             service_inputs=(None, b'{"fixture":1}\n'), service_protocols=('line', 'worker-json'))
         self.assertEqual(result, 0)
         self.assertEqual(children, (-signal.SIGKILL, 0))
+        self.assertEqual(records, ({'state': 'stopped', 'usage': 'x' * 8000},))
 
     def test_worker_missing_shutdown_record_is_refused(self):
         worker = [sys.executable, '-c',
@@ -100,7 +102,7 @@ class OwnerTests(unittest.TestCase):
             mcp = [sys.executable, '-c', FAKE, str(listener.fileno())]
             other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
             supervisor = [sys.executable, '-c', 'pass']
-            result, children = run_owned_services(supervisor, [mcp, other],
+            result, children, _ = run_owned_services(supervisor, [mcp, other],
                 env={'MCP_BANKING_TOKEN': 'x' * 32}, timeout=5,
                 service_pass_fds=((listener.fileno(),), ()),
                 service_protocols=('mcp-http', 'line'),
@@ -132,7 +134,7 @@ class OwnerTests(unittest.TestCase):
             supervisor = [sys.executable, '-c',
                           'import socket,sys; [socket.create_connection(("127.0.0.1",int(p))).close() for p in sys.argv[1:]]',
                           *(str(sock.getsockname()[1]) for sock in listeners)]
-            result, _ = run_owned_services(supervisor, argv, env={}, timeout=5,
+            result, _, _ = run_owned_services(supervisor, argv, env={}, timeout=5,
                                service_pass_fds=tuple((sock.fileno(),) for sock in listeners))
             self.assertEqual(result, 0)
             self.assertTrue(all(sock.fileno() >= 0 for sock in listeners))

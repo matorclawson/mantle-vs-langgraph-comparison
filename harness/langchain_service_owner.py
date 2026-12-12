@@ -8,6 +8,7 @@ import time
 import http.client
 
 from adapter_mcp import _status
+from adapter_process import read_record
 
 
 def read_ready_line(fd, timeout):
@@ -107,6 +108,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
     services = []
     supervisor = None
+    shutdown_records = []
     deadline = time.monotonic() + timeout
     try:
         for argv, fds, service_input in zip(service_argvs, service_pass_fds, service_inputs):
@@ -153,15 +155,13 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError('Worker shutdown timed out')
-                try:
-                    record = json.loads(read_ready_line(service.stdout.fileno(), remaining))
-                except (ValueError, UnicodeError) as exc:
-                    raise RuntimeError('Invalid worker shutdown record') from exc
+                record = read_record(service.stdout, remaining)
                 if not isinstance(record, dict) or record.get('state') != 'stopped':
                     raise RuntimeError('Worker did not report shutdown')
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or service.wait(timeout=remaining) != 0:
                     raise RuntimeError('Worker did not exit successfully')
+                shutdown_records.append(record)
     finally:
         for process in ([supervisor] if supervisor is not None else []) + services:
             if process.poll() is None:
@@ -175,4 +175,4 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
             if service.stdin is not None:
                 service.stdin.close()
             service.stdout.close()
-    return result, tuple(service.returncode for service in services)
+    return result, tuple(service.returncode for service in services), tuple(shutdown_records)
