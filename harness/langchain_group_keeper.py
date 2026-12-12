@@ -7,7 +7,32 @@ survive its own owner's death safely.
 import json
 import os
 import signal
+import selectors
+import time
 import sys
+
+
+def await_release(fd, timeout):
+    """Accept exactly RELEASE newline within a deadline, before service fork."""
+    if type(fd) is not int or fd < 3 or not 0 < timeout <= 60:
+        raise ValueError('Invalid control descriptor or timeout')
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while len(data) < 8:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError('Keeper release timed out')
+            part = os.read(fd, 1)
+            if not part:
+                raise RuntimeError('Keeper control closed before release')
+            data.extend(part)
+            if part == b'\n':
+                if data != b'RELEASE\n':
+                    raise ValueError('Invalid keeper release')
+                return
+    raise ValueError('Invalid keeper release')
 
 
 def main():
@@ -16,11 +41,24 @@ def main():
     status_fd = int(sys.argv[1])
     if status_fd < 3 or os.getsid(0) != os.getpid() or os.getpgrp() != os.getpid():
         raise ValueError('Expected an owned session leader and status descriptor')
+    if sys.argv[2] == '--control':
+        if len(sys.argv) < 6:
+            raise ValueError('Expected control descriptor, timeout and command')
+        control_fd = int(sys.argv[3])
+        if control_fd == status_fd:
+            raise ValueError('Control and status descriptors must differ')
+        try:
+            await_release(control_fd, float(sys.argv[4]))
+        finally:
+            os.close(control_fd)
+        command = sys.argv[5:]
+    else:
+        command = sys.argv[2:]
     child = os.fork()
     if child == 0:
         try:
             os.close(status_fd)
-            os.execvpe(sys.argv[2], sys.argv[2:], os.environ)
+            os.execvpe(command[0], command, os.environ)
         except BaseException:
             os._exit(127)
     _, status = os.waitpid(child, 0)
