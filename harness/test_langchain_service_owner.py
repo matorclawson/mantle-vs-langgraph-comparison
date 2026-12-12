@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from langchain_service_owner import read_ready_line, run_owned_services, write_startup
 from test_adapter_mcp import FAKE
@@ -121,6 +122,24 @@ class OwnerTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 run_owned_services([], [['/does/not/exist'], ['/does/not/exist']],
                                    env={}, timeout=5, receipt_path=receipt)
+            self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
+
+    def test_signal_failure_does_not_skip_other_service_cleanup(self):
+        command = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+        real_killpg = os.killpg
+        signaled = []
+        def signal_then_fail_first(pid, sig):
+            real_killpg(pid, sig)
+            signaled.append(pid)
+            if len(signaled) == 1:
+                raise PermissionError('injected after signaling owned fixture')
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            receipt = Path(directory) / 'receipt.json'
+            with patch('langchain_service_owner.os.killpg', side_effect=signal_then_fail_first):
+                with self.assertRaisesRegex(RuntimeError, 'Service cleanup incomplete'):
+                    run_owned_services([sys.executable, '-c', 'pass'], [command, command],
+                                       env={}, timeout=5, receipt_path=receipt)
+            self.assertEqual(len(signaled), 2)
             self.assertEqual(json.loads(receipt.read_text()), {'state': 'unknown'})
 
     def test_mcp_authenticated_readiness_with_reserved_listener(self):

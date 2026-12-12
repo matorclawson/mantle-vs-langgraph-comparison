@@ -195,18 +195,31 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                     raise RuntimeError('Worker did not exit successfully')
                 shutdown_records.append(record)
     finally:
+        cleanup_errors = []
         for process in ([supervisor] if supervisor is not None else []) + services:
-            if process.poll() is None:
-                try:
+            try:
+                if process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            except ProcessLookupError:
+                pass
+            except OSError as exc:
+                cleanup_errors.append(('signal', process.pid, exc))
         for process in ([supervisor] if supervisor is not None else []) + services:
-            process.wait(timeout=2)
+            try:
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                cleanup_errors.append(('wait', process.pid, exc))
         for service in services:
-            if service.stdin is not None:
-                service.stdin.close()
-            service.stdout.close()
+            for stream in (service.stdin, service.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError as exc:
+                        cleanup_errors.append(('close', service.pid, exc))
+        if cleanup_errors:
+            raise RuntimeError('Service cleanup incomplete: ' + ', '.join(
+                f'{operation} pid {pid}: {type(exc).__name__}'
+                for operation, pid, exc in cleanup_errors))
     if receipt_path is not None:
         write_receipt(receipt_path, {'state': 'finished', 'supervisor_returncode': result,
                                    'service_returncodes': [service.returncode for service in services],
