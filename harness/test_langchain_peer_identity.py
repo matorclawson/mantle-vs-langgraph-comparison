@@ -70,6 +70,38 @@ class PeerIdentityTests(unittest.TestCase):
                 child.kill()
                 child.wait(timeout=5)
 
+    def test_peer_token_after_same_pid_exec(self):
+        with tempfile.TemporaryDirectory(prefix='peer-exec-') as directory:
+            path = os.path.join(directory, 's')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(path)
+                server.listen(1)
+                server.settimeout(5)
+                after = ('import socket,sys; s=socket.socket(fileno=int(sys.argv[1])); '
+                         's.sendall(b"B"); s.recv(1)')
+                before = ('import os,socket,sys; s=socket.socket(socket.AF_UNIX); '
+                          's.connect(sys.argv[1]); s.sendall(b"A"); s.recv(1); '
+                          'os.set_inheritable(s.fileno(),True); '
+                          'os.execv(sys.executable,[sys.executable,"-I","-B","-c",sys.argv[2],str(s.fileno())])')
+                child = subprocess.Popen([sys.executable, '-I', '-B', '-c', before, path, after], env={})
+                try:
+                    with server.accept()[0] as peer:
+                        peer.settimeout(5)
+                        self.assertEqual(peer.recv(1), b'A')
+                        first = observe_peer(peer)
+                        self.assertEqual(first.pid, child.pid)
+                        peer.sendall(b'X')
+                        self.assertEqual(peer.recv(1), b'B')
+                        second = observe_peer(peer)
+                        self.assertEqual(second.pid, child.pid)
+                        self.assertNotEqual(first.pidversion, second.pidversion)
+                        peer.sendall(b'X')
+                        self.assertEqual(child.wait(timeout=5), 0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=5)
+
     def test_rejects_non_unix_socket(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             with self.assertRaises(ValueError):
