@@ -1,12 +1,39 @@
 import errno
 import socket
 import unittest
+import threading
 from unittest.mock import MagicMock, patch
 
-from langchain_network_observation import observe_connect, observe_dns
+from langchain_network_observation import observe_connect, observe_dns, observe_loopback
 
 
 class ConnectObservationTests(unittest.TestCase):
+    def test_loopback_requires_fixture_echo(self):
+        challenge = b'x' * 32
+        for reply in (challenge, b'wrong'):
+            with self.subTest(reply=reply), socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                listener.listen(1)
+                listener.settimeout(2)
+                def serve():
+                    with listener.accept()[0] as connection:
+                        connection.settimeout(2)
+                        received = bytearray()
+                        while len(received) < len(challenge):
+                            part = connection.recv(len(challenge) - len(received))
+                            if not part:
+                                break
+                            received.extend(part)
+                        connection.sendall(reply)
+                thread = threading.Thread(target=serve)
+                thread.start()
+                result = observe_loopback(listener.getsockname()[1], challenge)
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result['result'], 'connected' if reply == challenge else 'unknown')
+        with self.assertRaises(ValueError):
+            observe_loopback(True, challenge)
+
     def test_only_permission_errors_prove_denial(self):
         for error, expected in ((errno.EPERM, 'denied'), (errno.EACCES, 'denied'),
                                 (errno.ENETUNREACH, 'unknown'), (errno.ETIMEDOUT, 'unknown'),
