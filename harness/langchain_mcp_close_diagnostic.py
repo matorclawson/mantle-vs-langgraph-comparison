@@ -24,7 +24,7 @@ class ErrorCounter(logging.Handler):
         self.count += 1
 
 
-async def observe():
+async def observe(timeout=15):
     handler = ErrorCounter()
     logger = logging.getLogger('mcp.server.streamable_http')
     logger.addHandler(handler)
@@ -32,7 +32,7 @@ async def observe():
     exited = False
     tools_count = 0
     try:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(timeout):
             async with mock_mcp() as tools:
                 entered = True
                 tools_count = len(tools)

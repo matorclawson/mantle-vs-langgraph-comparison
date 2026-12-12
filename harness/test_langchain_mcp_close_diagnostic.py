@@ -1,5 +1,6 @@
 """Offline controls for diagnostic classification, not MCP qualification."""
 from contextlib import asynccontextmanager, redirect_stdout
+import asyncio
 import io
 import json
 import logging
@@ -36,6 +37,29 @@ class ClassificationTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blocked_close_is_cancelled_by_real_deadline(self):
+        logger = logging.getLogger('mcp.server.streamable_http')
+        handlers_before = list(logger.handlers)
+        cleanup_started = asyncio.Event()
+        cleanup_cancelled = asyncio.Event()
+
+        @asynccontextmanager
+        async def fixture():
+            yield [object()]
+            cleanup_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cleanup_cancelled.set()
+                raise
+
+        with patch.object(diagnostic, 'mock_mcp', fixture):
+            with self.assertRaises(TimeoutError):
+                await diagnostic.observe(timeout=0.05)
+        self.assertTrue(cleanup_started.is_set())
+        self.assertTrue(cleanup_cancelled.is_set())
+        self.assertEqual(logger.handlers, handlers_before)
+
     async def test_error_log_is_counted_and_handler_is_removed(self):
         logger = logging.getLogger('mcp.server.streamable_http')
         handlers_before = list(logger.handlers)
