@@ -2,7 +2,7 @@ import errno
 import json
 import unittest
 
-from langchain_sandbox_evidence import validate_observations, validate_probe_result
+from langchain_sandbox_evidence import validate_chain_result, validate_observations, validate_probe_result
 from langchain_sandbox_launch import ProbeResult
 
 
@@ -15,6 +15,22 @@ def complete():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_chain_requires_exact_ordered_terminated_stages(self):
+        stages = [[row for row in complete() if row['interpreter'] == '/eval/python' and row['depth'] == depth]
+                  for depth in range(3)]
+        lines = [json.dumps(stage).encode() + b'\n' for stage in stages]
+        def result(data):
+            return ProbeResult(0, data, b'', False, False)
+        validate_chain_result(result(b''.join(lines)), '/eval/python')
+        for payload in (b''.join(lines[:-1]), b''.join(lines)[:-1],
+                        b''.join(reversed(lines)), b''.join(lines + [lines[-1]]),
+                        lines[0].replace(b'"depth": 0', b'"depth": 0, "depth": 0', 1)
+                        + b''.join(lines[1:]), b''.join(lines) + b' ' * 65536):
+            with self.subTest(length=len(payload)), self.assertRaises(ValueError):
+                validate_chain_result(result(payload), '/eval/python')
+        with self.assertRaises(ValueError):
+            validate_chain_result(ProbeResult(1, b''.join(lines), b'', False, False), '/eval/python')
+
     def test_complete_matrix(self):
         validate_observations(complete(), ['/eval/python', '/worker/python'])
 

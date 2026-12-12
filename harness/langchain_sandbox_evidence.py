@@ -14,6 +14,34 @@ def _unique_object(pairs):
     return result
 
 
+def validate_chain_result(result, interpreter):
+    """Validate three bounded JSON lines from one claimed exec chain.
+
+    This checks framing and values only. It cannot authenticate any process,
+    install a watchdog, prove teardown or authorize evaluator execution.
+    """
+    if (type(result.returncode) is not int or result.returncode != 0
+            or result.stdout_truncated is not False or result.stderr_truncated is not False
+            or result.stderr != b'' or not isinstance(result.stdout, bytes)
+            or len(result.stdout) > MAX_PROBE_OUTPUT):
+        raise ValueError('Chain transport failed or produced incomplete output')
+    lines = result.stdout.splitlines(keepends=True)
+    if len(lines) != 3 or any(not line.endswith(b'\n') for line in lines):
+        raise ValueError('Expected exactly three terminated stage records')
+    observations = []
+    for depth, line in enumerate(lines):
+        try:
+            rows = json.loads(line, object_pairs_hook=_unique_object)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError('Invalid stage output') from exc
+        if (not isinstance(rows, list) or len(rows) != 4
+                or any(not isinstance(row, dict) or type(row.get('depth')) is not int
+                       or row['depth'] != depth for row in rows)):
+            raise ValueError('Invalid stage framing')
+        observations.extend(rows)
+    validate_observations(observations, [interpreter])
+
+
 def validate_probe_result(result, interpreters):
     """Reject unsuccessful or truncated transport before checking observations.
 
