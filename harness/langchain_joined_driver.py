@@ -16,6 +16,7 @@ from fixture_gateway import fixture_gateway
 from langchain_joined_fixture import scripted_scorer_routes
 from langchain_scorer_gateway import scorer_gateways
 from run import stage
+from reserved_listener import validate_joined_listeners
 
 SCENARIO = 'bill_inquiry_happy_path'
 CONSTRUCTION_KEY = 'synthetic-unused-construction-key'
@@ -52,10 +53,8 @@ def agent_gateway(steps, requests, listeners=None):
 
 async def run(root, worker_python, *, listeners=None):
     """Run a single staged sample; caller owns sandbox and an empty root."""
-    if listeners is not None and set(listeners) != {'simulator', 'judge', 'agent', 'retrieval', 'mcp', 'worker'}:
-        raise ValueError('Expected all six fixture and service listeners')
-    if listeners is not None and len({sock.getsockname() for sock in listeners.values()}) != 6:
-        raise ValueError('Fixture listener addresses must be distinct')
+    if listeners is not None:
+        validate_joined_listeners(listeners)
     from rasa.builder.copilot.mcp_server.tools import evaluate_agent
     root = Path(root)
     if not root.is_absolute() or root.resolve() != root or not root.is_dir() or any(root.iterdir()):
