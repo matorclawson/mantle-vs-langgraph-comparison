@@ -157,8 +157,9 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
     gracefully_stopped = set()
     deadline = time.monotonic() + timeout
     try:
-        for argv, fds, service_input, service_env, cwd in zip(
-                service_argvs, service_pass_fds, service_inputs, service_envs, service_cwds):
+        for argv, fds, service_input, service_env, cwd, protocol in zip(
+                service_argvs, service_pass_fds, service_inputs, service_envs, service_cwds,
+                service_protocols):
             services.append(subprocess.Popen(argv, env=service_env, cwd=cwd, start_new_session=True,
                                              pass_fds=tuple(fds),
                                              stdin=subprocess.PIPE if service_input is not None else subprocess.DEVNULL,
@@ -166,7 +167,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                                              stderr=subprocess.DEVNULL))
             if service_input is not None:
                 write_startup(services[-1].stdin.fileno(), service_input, deadline)
-        for service, protocol in zip(services, service_protocols):
+            service = services[-1]
             if protocol == 'mcp-http':
                 wait_mcp_ready(service, *mcp_readiness, deadline)
                 continue

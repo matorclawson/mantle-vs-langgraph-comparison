@@ -160,6 +160,25 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             run_owned_services(['/does/not/exist'], [command, command], env={}, timeout=0.2)
 
+    def test_second_service_starts_only_after_first_is_ready(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            marker = str(Path(directory) / 'first-ready')
+            first = [sys.executable, '-c', 'import pathlib,sys,time; time.sleep(.2); '
+                     'pathlib.Path(sys.argv[1]).touch(); print("READY",flush=True); time.sleep(30)', marker]
+            second = [sys.executable, '-c', 'import pathlib,sys,time; '
+                      'assert pathlib.Path(sys.argv[1]).exists(); print("READY",flush=True); time.sleep(30)', marker]
+            result, _, _ = run_owned_services([sys.executable, '-c', 'pass'], [first, second], env={}, timeout=5)
+            self.assertEqual(result, 0)
+
+    def test_first_service_readiness_failure_prevents_second_launch(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            marker = Path(directory) / 'second-started'
+            first = [sys.executable, '-c', 'import time; print("BAD",flush=True); time.sleep(30)']
+            second = [sys.executable, '-c', 'import pathlib,sys; pathlib.Path(sys.argv[1]).touch()', str(marker)]
+            with self.assertRaisesRegex(RuntimeError, 'readiness'):
+                run_owned_services([sys.executable, '-c', 'pass'], [first, second], env={}, timeout=5)
+            self.assertFalse(marker.exists())
+
     def test_worker_json_readiness_and_binding_input(self):
         worker = [sys.executable, '-c',
                   'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
