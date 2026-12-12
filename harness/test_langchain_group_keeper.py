@@ -445,3 +445,44 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_exec_service_cannot_use_keeper_control_or_status_fds(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        process = None
+        try:
+            code = ('import errno,os,sys; '
+                    'fds=[int(x) for x in sys.argv[1:3]]; '
+                    'result=[]; '
+                    'exec("for fd in fds:\\n try: os.fstat(fd); result.append(False)\\n except OSError as e: result.append(e.errno == errno.EBADF)"); '
+                    'os.write(int(sys.argv[3]), b"Y" if all(result) else b"N")')
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '3', '--service-fds',
+                                        str(witness_w), sys.executable, '-c', code,
+                                        str(control_r), str(status_w), str(witness_w)],
+                                       pass_fds=(control_r, status_w, witness_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(control_r); control_r = -1
+            os.close(status_w); status_w = -1
+            os.close(witness_w); witness_w = -1
+            with selectors.DefaultSelector() as selector:
+                selector.register(status_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'state': 'ready', 'version': 1})
+                os.write(control_w, b'RELEASE\n')
+                selector.unregister(status_r)
+                selector.register(witness_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(os.read(witness_r, 1), b'Y')
+                selector.unregister(witness_r)
+                selector.register(status_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'returncode': 0})
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)
