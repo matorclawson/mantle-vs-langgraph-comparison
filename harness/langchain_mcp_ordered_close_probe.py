@@ -43,6 +43,17 @@ async def observe(timeout=15):
     handler = ErrorCounter()
     logger = logging.getLogger('mcp.server.streamable_http')
     logger.addHandler(handler)
+    arrived = set()
+    both_arrived = asyncio.Event()
+
+    async def ordered_close_barrier_control(number: int) -> dict:
+        arrived.add(number)
+        if arrived == {1, 2}:
+            both_arrived.set()
+        await both_arrived.wait()
+        return {'number': number}
+
+    app.add_tool(ordered_close_barrier_control)
     try:
         async with asyncio.timeout(timeout):
             token = secrets.token_hex(24)
@@ -77,6 +88,17 @@ async def observe(timeout=15):
                                     content = json.loads(result.content[0].text)
                                 if result.isError or content != {'accounts': mock_data.ACCOUNTS}:
                                     raise RuntimeError('Mock tool response mismatch')
+                                results = await asyncio.gather(*(
+                                    session.call_tool('ordered_close_barrier_control', {'number': number})
+                                    for number in (1, 2)))
+                                for number, result in zip((1, 2), results):
+                                    content = result.structuredContent
+                                    if content is None and len(result.content) == 1 and result.content[0].type == 'text':
+                                        content = json.loads(result.content[0].text)
+                                    if result.isError or content != {'number': number}:
+                                        raise RuntimeError('Concurrent tool response mismatch')
+                                if not both_arrived.is_set():
+                                    raise RuntimeError('Concurrent barrier not reached')
                         while GET_STREAM_KEY in transport._request_streams:
                             await asyncio.sleep(0.01)
                         if task.done() or session_id not in manager._server_instances:
@@ -88,8 +110,10 @@ async def observe(timeout=15):
                     server.should_exit = True
                     await task
     finally:
+        app.remove_tool('ordered_close_barrier_control')
         logger.removeHandler(handler)
-    return {'mock_tool_response_matched': True, 'get_observed_then_removed': True, 'session_removed': True,
+    return {'mock_tool_response_matched': True, 'concurrent_barrier_responses_matched': True,
+            'get_observed_then_removed': True, 'session_removed': True,
             'server_task_returned': True, 'server_error_count': handler.count}
 
 
