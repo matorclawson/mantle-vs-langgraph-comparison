@@ -11,6 +11,22 @@ ROUTES = {'agent': (21001, 'a' * 32), 'retrieval': (21002, 'b' * 32),
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_reserved_worker_listener_reaches_supervisor(self):
+        sentinel = object()
+        seen = []
+        @contextmanager
+        def worker(argv, binding, **kwargs):
+            seen.append(kwargs['listener'])
+            yield 12345, {'state': 'ready'}
+        async def evaluate(*args):
+            pass
+        asyncio.run(run_worker_evaluation('langchain', worker_argv=['worker'], worker_env={},
+            root=ROOT, project=ROOT, timestamp='fixture', runs=1, routes=ROUTES,
+            scratch=ROOT, tokenizer_cache=ROOT, max_conversations=1,
+            record_shutdown=lambda _: None, evaluate=evaluate, worker=worker,
+            worker_listener=sentinel))
+        self.assertEqual(seen, [sentinel])
+
     def test_worker_evaluator_and_shutdown_order(self):
         events = []
         @contextmanager

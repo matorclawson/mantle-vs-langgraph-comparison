@@ -15,7 +15,7 @@ async def run_worker_evaluation(framework, *, worker_argv, worker_env, root,
                                 project, timestamp, runs, routes, scratch,
                                 tokenizer_cache, max_conversations,
                                 record_shutdown, evaluate=evaluate_native,
-                                worker=worker_process):
+                                worker=worker_process, worker_listener=None):
     """Evaluate one previously admitted cohort and retain its shutdown record.
 
     The caller must reserve every unit before entering this function; neither a
@@ -31,7 +31,8 @@ async def run_worker_evaluation(framework, *, worker_argv, worker_env, root,
                             retrieval=routes['retrieval'], mcp=routes['mcp'],
                             scratch=scratch, tokenizer_cache=tokenizer_cache,
                             max_conversations=max_conversations)
+    worker_options = {'listener': worker_listener} if worker_listener is not None else {}
     with worker(worker_argv, binding, cwd=Path(root), env=worker_env,
-                timeout=180, on_stopped=record_shutdown) as (port, _ready):
+                timeout=180, on_stopped=record_shutdown, **worker_options) as (port, _ready):
         await evaluate(framework, Path(project), f'http://127.0.0.1:{port}',
                        timestamp, runs)

@@ -15,6 +15,26 @@ from run import stage
 ROOT = Path(__file__).resolve().parents[1]
 
 class LiveWiringTests(unittest.TestCase):
+    def test_reserved_supervisor_listeners_are_forwarded(self):
+        mcp_listener, worker_listener = object(), object()
+        @contextmanager
+        def gateway(_capability, _key, *, role, admit):
+            yield {'agent': 21001, 'retrieval': 21002}[role]
+        @contextmanager
+        def mcp(_python, _capability, *, log_path, listener):
+            self.assertIs(listener, mcp_listener)
+            yield 21003
+        async def runner(_framework, **kwargs):
+            self.assertIs(kwargs['worker_listener'], worker_listener)
+            kwargs['record_shutdown']({'state': 'stopped'})
+        with TemporaryDirectory(dir=ROOT) as tmp:
+            result = asyncio.run(execute('langchain', project=ROOT, scratch=ROOT, tokenizer=ROOT,
+                log_dir=Path(tmp), timestamp='fixture', runs=1, max_conversations=1,
+                api_key='synthetic', gateway=gateway, mcp=mcp, runner=runner,
+                worker_python=sys.executable, mcp_listener=mcp_listener,
+                worker_listener=worker_listener))
+        self.assertEqual(result, [{'state': 'stopped'}])
+
     def test_staged_cohort_fits_worker_sender_limit(self):
         with TemporaryDirectory(dir=ROOT) as tmp:
             project = Path(tmp)

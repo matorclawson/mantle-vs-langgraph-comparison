@@ -52,9 +52,9 @@ def agent_gateway(steps, requests, listeners=None):
 
 async def run(root, worker_python, *, listeners=None):
     """Run a single staged sample; caller owns sandbox and an empty root."""
-    if listeners is not None and set(listeners) != {'simulator', 'judge', 'agent', 'retrieval'}:
-        raise ValueError('Expected all four fixture listeners')
-    if listeners is not None and len({sock.getsockname() for sock in listeners.values()}) != 4:
+    if listeners is not None and set(listeners) != {'simulator', 'judge', 'agent', 'retrieval', 'mcp', 'worker'}:
+        raise ValueError('Expected all six fixture and service listeners')
+    if listeners is not None and len({sock.getsockname() for sock in listeners.values()}) != 6:
         raise ValueError('Fixture listener addresses must be distinct')
     from rasa.builder.copilot.mcp_server.tools import evaluate_agent
     root = Path(root)
@@ -80,7 +80,9 @@ async def run(root, worker_python, *, listeners=None):
             records = await execute('langchain', project=project, scratch=scratch, tokenizer=tokenizer,
                                     log_dir=logs, timestamp='joined-fixture', runs=1,
                                     max_conversations=1, api_key=CONSTRUCTION_KEY,
-                                    gateway=agent_gateway(steps, requests, listeners), worker_python=worker_python)
+                                    gateway=agent_gateway(steps, requests, listeners), worker_python=worker_python,
+                                    mcp_listener=None if listeners is None else listeners['mcp'],
+                                    worker_listener=None if listeners is None else listeners['worker'])
         scorer.verify()
     if len(calls) != 1 or steps or records != [{'state': 'stopped', 'conversations': 1, 'shutdown': True}]:
         raise ValueError('Joined worker or evaluator lifecycle incomplete')

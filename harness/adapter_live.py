@@ -78,7 +78,7 @@ def cohort_size(project, runs):
 async def execute(framework, *, project, scratch, tokenizer, log_dir, timestamp, runs,
                   max_conversations, api_key, evaluate=None, mcp=mock_mcp,
                   gateway=provider_gateway, runner=run_worker_evaluation, worker_python=None,
-                  admit_request=None):
+                  admit_request=None, mcp_listener=None, worker_listener=None):
     """Launch loopback services, a native worker and the stock evaluator."""
     if admit_request is None:
         admit_request = lambda *_: True
@@ -103,7 +103,9 @@ async def execute(framework, *, project, scratch, tokenizer, log_dir, timestamp,
     with ExitStack() as stack:
         ports = {role: stack.enter_context(gateway(caps[role], api_key, role=role,
                     admit=admit_request)) for role in ('agent', 'retrieval')}
-        ports['mcp'] = stack.enter_context(mcp(sys.executable, caps['mcp'], log_path=log_dir / 'mcp.log'))
+        mcp_options = {'listener': mcp_listener} if mcp_listener is not None else {}
+        ports['mcp'] = stack.enter_context(mcp(sys.executable, caps['mcp'], log_path=log_dir / 'mcp.log',
+                                               **mcp_options))
         kwargs = dict(worker_argv=[str(python), '-B', '-m', WORKERS[framework], *WORKER_ARGS.get(framework, ())], worker_env=env,
                       root=REPO, project=project, timestamp=timestamp, runs=runs,
                       routes={role: (ports[role], caps[role]) for role in ports},
@@ -111,6 +113,8 @@ async def execute(framework, *, project, scratch, tokenizer, log_dir, timestamp,
                       record_shutdown=record_shutdown)
         if evaluate is not None:
             kwargs['evaluate'] = evaluate
+        if worker_listener is not None:
+            kwargs['worker_listener'] = worker_listener
         await runner(framework, **kwargs)
     return records
 
