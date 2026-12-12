@@ -21,12 +21,29 @@ from shared_mcp_server.server import app, authenticated_http_app
 from harness.langchain_mcp_close_diagnostic import ErrorCounter
 
 
-async def observe():
+async def delete_session(client, url, session_id):
+    headers = {'Mcp-Session-Id': session_id, 'Mcp-Protocol-Version': '2025-11-25'}
+    response = await client.delete(url, headers=headers)
+    if response.status_code in (307, 308):
+        location = response.headers.get('location')
+        if not location:
+            raise RuntimeError('Redirect without location')
+        target = response.url.join(location)
+        if (target.scheme, target.host, target.port) != (response.url.scheme,
+                                                        response.url.host,
+                                                        response.url.port):
+            raise RuntimeError('Cross-origin redirect refused')
+        response = await client.delete(target, headers=headers)
+    if response.status_code not in (200, 204):
+        raise RuntimeError(f'DELETE returned {response.status_code}')
+
+
+async def observe(timeout=15):
     handler = ErrorCounter()
     logger = logging.getLogger('mcp.server.streamable_http')
     logger.addHandler(handler)
     try:
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(timeout):
             token = secrets.token_hex(24)
             with socket.socket() as listener:
                 listener.bind(('127.0.0.1', 0))
@@ -57,20 +74,7 @@ async def observe():
                             await asyncio.sleep(0.01)
                         if task.done() or session_id not in manager._server_instances:
                             raise RuntimeError('Session ended before DELETE')
-                        headers = {'Mcp-Session-Id': session_id, 'Mcp-Protocol-Version': '2025-11-25'}
-                        response = await client.delete(url, headers=headers)
-                        if response.status_code in (307, 308):
-                            location = response.headers.get('location')
-                            if not location:
-                                raise RuntimeError('Redirect without location')
-                            target = response.url.join(location)
-                            if (target.scheme, target.host, target.port) != (response.url.scheme,
-                                                                            response.url.host,
-                                                                            response.url.port):
-                                raise RuntimeError('Cross-origin redirect refused')
-                            response = await client.delete(target, headers=headers)
-                        if response.status_code not in (200, 204):
-                            raise RuntimeError(f'DELETE returned {response.status_code}')
+                        await delete_session(client, url, session_id)
                         while session_id in manager._server_instances:
                             await asyncio.sleep(0.01)
                 finally:
