@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -44,6 +45,40 @@ class SandboxLaunchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with inherited_listeners({'worker': 2}):
                 pass
+
+    def test_killed_supervisor_closes_running_probe_witness(self):
+        read_fd, write_fd = os.pipe()
+        supervisor = None
+        try:
+            probe = ('import os,sys,time; os.write(int(sys.argv[1]),b"R"); '
+                     'time.sleep(30)')
+            bootstrap = ('import sys; sys.path.insert(0,sys.argv[1]); '
+                         'from langchain_sandbox_launch import _run_bounded; '
+                         'fd=int(sys.argv[2]); '
+                         '_run_bounded([sys.executable,"-c",sys.argv[3],str(fd)], '
+                         'env={},pass_fds=(fd,),timeout=20)')
+            supervisor = subprocess.Popen([sys.executable, '-B', '-c', bootstrap,
+                                           str(PROBE.parent), str(write_fd), probe],
+                                          pass_fds=(write_fd,), env={},
+                                          stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          start_new_session=True)
+            os.close(write_fd); write_fd = -1
+            ready, _, _ = select.select([read_fd], [], [], 3)
+            self.assertTrue(ready, 'probe did not start')
+            self.assertEqual(os.read(read_fd, 1), b'R')
+            supervisor.kill()
+            self.assertEqual(supervisor.wait(timeout=2), -signal.SIGKILL)
+            ready, _, _ = select.select([read_fd], [], [], 3)
+            self.assertTrue(ready, 'probe retained witness after supervisor death')
+            self.assertEqual(os.read(read_fd, 1), b'')
+        finally:
+            if supervisor is not None and supervisor.poll() is None:
+                supervisor.kill()
+                supervisor.wait(timeout=2)
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
 
     def test_probe_exec_failure_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, 'Probe exec failed'):
