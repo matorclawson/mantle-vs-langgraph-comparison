@@ -49,6 +49,27 @@ class PeerIdentityTests(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=5)
 
+    def test_inherited_socket_can_report_child_as_peer(self):
+        left, right = socket.socketpair()
+        child = None
+        try:
+            code = ('import os,socket,sys; s=socket.socket(fileno=int(sys.argv[1])); '
+                    's.sendall(b"R"); s.recv(1)')
+            child = subprocess.Popen([sys.executable, '-I', '-B', '-c', code, str(right.fileno())],
+                                     env={}, pass_fds=(right.fileno(),))
+            left.settimeout(5)
+            self.assertEqual(left.recv(1), b'R')
+            # A matching peer PID alone cannot prove a fresh post-exec connect.
+            self.assertEqual(observe_peer(left).pid, child.pid)
+            left.sendall(b'X')
+            self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            left.close()
+            right.close()
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
     def test_rejects_non_unix_socket(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             with self.assertRaises(ValueError):
