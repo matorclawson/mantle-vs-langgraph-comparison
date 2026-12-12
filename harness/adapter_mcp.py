@@ -12,8 +12,8 @@ from reserved_listener import service_listener
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _status(port, token):
-    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+def _status(port, token, *, timeout=1):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
         'protocolVersion': '2025-03-26', 'capabilities': {},
         'clientInfo': {'name': 'runner', 'version': '1'}}})

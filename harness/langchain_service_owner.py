@@ -5,6 +5,9 @@ import selectors
 import signal
 import subprocess
 import time
+import http.client
+
+from adapter_mcp import _status
 
 
 def read_ready_line(fd, timeout):
@@ -48,9 +51,33 @@ def write_startup(fd, data, deadline):
             offset += count
 
 
+def wait_mcp_ready(process, port, capability, deadline):
+    """Require unauthenticated refusal and authenticated success on loopback."""
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError('MCP exited during startup')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('MCP readiness timed out')
+        try:
+            missing = _status(port, None, timeout=min(1, remaining))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('MCP readiness timed out')
+            right = _status(port, capability, timeout=min(1, remaining))
+            if missing != 401 or not 200 <= right < 300:
+                raise RuntimeError('MCP authentication check failed')
+            return
+        except (ConnectionError, OSError, http.client.HTTPException):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('MCP readiness timed out')
+            time.sleep(min(.05, remaining))
+
+
 def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                        service_pass_fds=((), ()), service_inputs=(None, None),
-                       service_protocols=('line', 'line')):
+                       service_protocols=('line', 'line'), mcp_readiness=None):
     """Own two direct service children until the direct supervisor exits.
 
     Services must write READY followed by a newline. This prototype
@@ -62,8 +89,16 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
             or any(value is not None and (not isinstance(value, bytes) or len(value) > 4096)
                    for value in service_inputs)
             or not isinstance(service_protocols, (tuple, list)) or len(service_protocols) != 2
-            or any(value not in ('line', 'worker-json') for value in service_protocols)):
+            or any(value not in ('line', 'worker-json', 'mcp-http') for value in service_protocols)):
         raise ValueError('Expected two service inputs and readiness protocols')
+    if 'mcp-http' in service_protocols:
+        if (service_protocols.count('mcp-http') != 1 or not isinstance(mcp_readiness, tuple)
+                or len(mcp_readiness) != 2 or type(mcp_readiness[0]) is not int
+                or not 1 <= mcp_readiness[0] <= 65535 or not isinstance(mcp_readiness[1], str)
+                or len(mcp_readiness[1]) < 24):
+            raise ValueError('Expected one MCP port and capability')
+    elif mcp_readiness is not None:
+        raise ValueError('Unexpected MCP readiness settings')
     if (not isinstance(service_pass_fds, (tuple, list)) or len(service_pass_fds) != 2
             or any(not isinstance(fds, (tuple, list)) or any(type(fd) is not int or fd < 3 for fd in fds)
                    or len(set(fds)) != len(fds) for fds in service_pass_fds)):
@@ -83,6 +118,9 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
             if service_input is not None:
                 write_startup(services[-1].stdin.fileno(), service_input, deadline)
         for service, protocol in zip(services, service_protocols):
+            if protocol == 'mcp-http':
+                wait_mcp_ready(service, *mcp_readiness, deadline)
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError('Service failed readiness')

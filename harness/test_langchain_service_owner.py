@@ -7,6 +7,7 @@ import time
 import unittest
 
 from langchain_service_owner import read_ready_line, run_owned_services, write_startup
+from test_adapter_mcp import FAKE
 
 
 class OwnerTests(unittest.TestCase):
@@ -81,6 +82,34 @@ class OwnerTests(unittest.TestCase):
             service_inputs=(None, b'{"fixture":1}\n'), service_protocols=('line', 'worker-json'))
         self.assertEqual(result, 0)
         self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
+
+    def test_mcp_authenticated_readiness_with_reserved_listener(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            mcp = [sys.executable, '-c', FAKE, str(listener.fileno())]
+            other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+            supervisor = [sys.executable, '-c', 'pass']
+            result, children = run_owned_services(supervisor, [mcp, other],
+                env={'MCP_BANKING_TOKEN': 'x' * 32}, timeout=5,
+                service_pass_fds=((listener.fileno(),), ()),
+                service_protocols=('mcp-http', 'line'),
+                mcp_readiness=(listener.getsockname()[1], 'x' * 32))
+            self.assertEqual(result, 0)
+            self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
+
+    def test_mcp_wrong_capability_is_refused(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            mcp = [sys.executable, '-c', FAKE, str(listener.fileno())]
+            other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+            with self.assertRaisesRegex(RuntimeError, 'authentication'):
+                run_owned_services(['/does/not/exist'], [mcp, other],
+                    env={'MCP_BANKING_TOKEN': 'x' * 32}, timeout=5,
+                    service_pass_fds=((listener.fileno(),), ()),
+                    service_protocols=('mcp-http', 'line'),
+                    mcp_readiness=(listener.getsockname()[1], 'y' * 32))
 
     def test_each_service_inherits_its_reserved_listener(self):
         with socket.socket() as first, socket.socket() as second:
