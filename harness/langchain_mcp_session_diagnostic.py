@@ -73,8 +73,16 @@ def main():
     except Exception as error:
         print(json.dumps({'outcome': 'unknown', 'error_type': type(error).__name__}))
         return 1
+    valid = (isinstance(result, dict)
+             and all(type(result.get(key)) is bool for key in
+                     ('active', 'removed_while_running', 'server_task_stopped'))
+             and type(result.get('server_error_count')) is int
+             and result['server_error_count'] >= 0)
+    if not valid:
+        print(json.dumps({'outcome': 'unknown', 'error_type': 'InvalidObservation'}))
+        return 1
     result['outcome'] = ('observed-close' if result['active'] and result['removed_while_running']
-                         and result['server_task_stopped'] and not result['server_error_count'] else 'unknown')
+                         and result['server_task_stopped'] and result['server_error_count'] == 0 else 'unknown')
     print(json.dumps(result, sort_keys=True))
     return 0 if result['outcome'] == 'observed-close' else 1
 
