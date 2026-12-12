@@ -57,8 +57,18 @@ async def observe():
                             await asyncio.sleep(0.01)
                         if task.done() or session_id not in manager._server_instances:
                             raise RuntimeError('Session ended before DELETE')
-                        response = await client.delete(url, headers={'Mcp-Session-Id': session_id,
-                                                                      'Mcp-Protocol-Version': '2025-11-25'})
+                        headers = {'Mcp-Session-Id': session_id, 'Mcp-Protocol-Version': '2025-11-25'}
+                        response = await client.delete(url, headers=headers)
+                        if response.status_code in (307, 308):
+                            location = response.headers.get('location')
+                            if not location:
+                                raise RuntimeError('Redirect without location')
+                            target = response.url.join(location)
+                            if (target.scheme, target.host, target.port) != (response.url.scheme,
+                                                                            response.url.host,
+                                                                            response.url.port):
+                                raise RuntimeError('Cross-origin redirect refused')
+                            response = await client.delete(target, headers=headers)
                         if response.status_code not in (200, 204):
                             raise RuntimeError(f'DELETE returned {response.status_code}')
                         while session_id in manager._server_instances:
