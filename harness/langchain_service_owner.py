@@ -28,15 +28,15 @@ def read_ready_line(fd, timeout):
                 raise ValueError('Service readiness line too long')
 
 
-def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout,
+def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                        service_pass_fds=((), ())):
     """Own two direct service children until the direct supervisor exits.
 
-    The caller must arrange bounded readiness and containment. This prototype
+    Services must write READY followed by a newline. This prototype
     does not admit evaluation and cannot account for escaped grandchildren.
     """
-    if len(service_argvs) != 2 or not callable(ready):
-        raise ValueError('Expected exactly two services and a readiness callback')
+    if len(service_argvs) != 2:
+        raise ValueError('Expected exactly two services')
     if (not isinstance(service_pass_fds, (tuple, list)) or len(service_pass_fds) != 2
             or any(not isinstance(fds, (tuple, list)) or any(type(fd) is not int or fd < 3 for fd in fds)
                    or len(set(fds)) != len(fds) for fds in service_pass_fds)):
@@ -45,19 +45,26 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout,
         raise ValueError('Supervisor timeout must be positive and at most 60 seconds')
     services = []
     supervisor = None
+    deadline = time.monotonic() + timeout
     try:
         for argv, fds in zip(service_argvs, service_pass_fds):
             services.append(subprocess.Popen(argv, env=env, start_new_session=True,
                                              pass_fds=tuple(fds),
                                              stdin=subprocess.DEVNULL,
-                                             stdout=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE,
                                              stderr=subprocess.DEVNULL))
+        for service in services:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or read_ready_line(service.stdout.fileno(), remaining) != b'READY':
+                raise RuntimeError('Service failed readiness')
         supervisor = subprocess.Popen(supervisor_argv, env=env, start_new_session=True,
                                       stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
-        ready(supervisor, tuple(services))
-        return supervisor.wait(timeout=timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(supervisor_argv, timeout)
+        result = supervisor.wait(timeout=remaining)
     finally:
         for process in ([supervisor] if supervisor is not None else []) + services:
             if process.poll() is None:
@@ -67,3 +74,6 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout,
                     pass
         for process in ([supervisor] if supervisor is not None else []) + services:
             process.wait(timeout=2)
+        for service in services:
+            service.stdout.close()
+    return result, tuple(service.returncode for service in services)
