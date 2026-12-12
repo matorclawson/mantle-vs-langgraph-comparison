@@ -76,7 +76,10 @@ def main():
     try:
         result = asyncio.run(observe())
     except Exception as error:
-        print(json.dumps({'outcome': 'unknown', 'error_type': type(error).__name__}))
+        result = {'outcome': 'unknown', 'error_type': type(error).__name__}
+        if type(error) is RuntimeError:
+            result['reason'] = str(error)
+        print(json.dumps(result))
         return 1
     result['outcome'] = 'observed' if result['server_error_count'] == 0 else 'unknown'
     print(json.dumps(result, sort_keys=True))
