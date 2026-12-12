@@ -584,3 +584,32 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_declared_mode_refuses_fd_above_lowered_soft_limit(self):
+        import fcntl
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        extra_r, extra_w = os.pipe()
+        high_fd = fcntl.fcntl(extra_w, fcntl.F_DUPFD, 128)
+        process = None
+        try:
+            bootstrap = ('import resource,runpy,sys; '
+                         'resource.setrlimit(resource.RLIMIT_NOFILE,(64,resource.getrlimit(resource.RLIMIT_NOFILE)[1])); '
+                         'sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")')
+            process = subprocess.Popen([sys.executable, '-B', '-c', bootstrap, str(KEEPER),
+                                        str(status_w), '--control', str(control_r), '2',
+                                        '--service-fds', '-', sys.executable, '-c', 'pass'],
+                                       pass_fds=(control_r, status_w, high_fd),
+                                       start_new_session=True, env={}, stderr=subprocess.PIPE)
+            os.close(status_w); status_w = -1
+            self.assertNotEqual(process.wait(timeout=3), 0)
+            self.assertEqual(os.read(status_r, 1), b'')
+            self.assertIn(b'Undeclared inherited descriptor', process.stderr.read())
+            process.stderr.close()
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w, extra_r, extra_w, high_fd):
+                if fd >= 0:
+                    os.close(fd)
