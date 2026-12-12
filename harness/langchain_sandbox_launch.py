@@ -4,6 +4,7 @@ This is transport only: a successful launch is not sandbox qualification and
 this module deliberately provides no entry point for the joined evaluator.
 """
 import json
+import math
 import os
 from pathlib import Path
 import selectors
@@ -31,11 +32,17 @@ class ProbeResult:
     stderr_truncated: bool
 
 
+def _validate_timeout(timeout):
+    if type(timeout) not in (int, float) or not 0 < timeout <= 60 or not math.isfinite(timeout):
+        raise ValueError('Probe timeout must be finite, positive and at most 60 seconds')
+
+
 def _run_bounded(argv, *, env, pass_fds, timeout):
     """Capture bounded streams while an owned living keeper anchors the group.
 
     This remains an experimental same-group transport, not whole-tree containment.
     """
+    _validate_timeout(timeout)
     status_r, status_w = os.pipe()
     control_r, control_w = os.pipe()
     process = None
@@ -129,8 +136,7 @@ def launch_probe(python, probe, listeners, *, env, timeout):
     python, probe = Path(python), Path(probe)
     if not python.is_absolute() or not probe.is_absolute():
         raise ValueError('Interpreter and probe must be absolute paths')
-    if type(timeout) not in (int, float) or not 0 < timeout <= 60:
-        raise ValueError('Probe timeout must be positive and at most 60 seconds')
+    _validate_timeout(timeout)
     if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                         for k, v in env.items()):
         raise ValueError('A deliberate string environment is required')

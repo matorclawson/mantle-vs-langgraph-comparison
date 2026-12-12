@@ -16,6 +16,15 @@ PROBE = Path(__file__).with_name('langchain_sandbox_probe.py').resolve()
 
 
 class SandboxLaunchTests(unittest.TestCase):
+    def test_transport_rejects_unbounded_deadlines_before_spawning(self):
+        with patch('langchain_sandbox_launch.subprocess.Popen') as spawn, \
+             patch('langchain_sandbox_launch.os.pipe') as pipe:
+            for timeout in (0, -1, 61, float('nan'), float('inf'), True, 10**400):
+                with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                    _run_bounded(['unused'], env={}, pass_fds=(), timeout=timeout)
+            spawn.assert_not_called()
+            pipe.assert_not_called()
+
     @unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'),
                          'requires macOS sandbox-exec')
     def test_real_sandbox_descriptor_transport(self):
