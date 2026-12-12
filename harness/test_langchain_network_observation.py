@@ -8,6 +8,15 @@ from langchain_network_observation import observe_connect, observe_dns, observe_
 
 
 class ConnectObservationTests(unittest.TestCase):
+    def test_loopback_trickle_cannot_reset_deadline(self):
+        sock = MagicMock()
+        connection = sock.__enter__.return_value
+        connection.recv.return_value = b'x'
+        with patch('langchain_network_observation.socket.socket', return_value=sock), \
+             patch('langchain_network_observation.time.monotonic', side_effect=[0, 0, .1, .2, .8, 1.01]):
+            self.assertEqual(observe_loopback(12345, b'x' * 32)['result'], 'unknown')
+        self.assertEqual(connection.recv.call_count, 2)
+
     def test_loopback_requires_fixture_echo(self):
         challenge = b'x' * 32
         for reply in (challenge, b'wrong'):

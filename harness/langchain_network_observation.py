@@ -5,6 +5,7 @@ must run them only inside an independently established policy and watchdog.
 """
 import errno
 import socket
+import time
 
 
 def observe_loopback(port, challenge):
@@ -13,13 +14,21 @@ def observe_loopback(port, challenge):
         raise ValueError('Expected a loopback port')
     if not isinstance(challenge, bytes) or len(challenge) != 32:
         raise ValueError('Expected a 32-byte fixture challenge')
+    deadline = time.monotonic() + 1.0
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(1)
+            def remaining():
+                value = deadline - time.monotonic()
+                if value <= 0:
+                    raise TimeoutError('loopback observation deadline')
+                sock.settimeout(value)
+            remaining()
             sock.connect(('127.0.0.1', port))
+            remaining()
             sock.sendall(challenge)
             response = bytearray()
             while len(response) < len(challenge):
+                remaining()
                 data = sock.recv(len(challenge) - len(response))
                 if not data:
                     break
