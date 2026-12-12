@@ -72,6 +72,8 @@ def _run_bounded(argv, *, env, pass_fds, timeout):
                     data = os.read(key.fd, 16384)
                     if not data:
                         selector.unregister(key.fileobj)
+                        if key.data == 'status' and (not ready or result is None or status_data):
+                            raise RuntimeError('Keeper status closed prematurely')
                         continue
                     if key.data == 'status':
                         status_data.extend(data)

@@ -80,6 +80,51 @@ class SandboxLaunchTests(unittest.TestCase):
             if write_fd >= 0:
                 os.close(write_fd)
 
+    def test_keeper_death_fails_promptly_and_stops_running_probe(self):
+        import queue
+        import threading
+        read_fd, write_fd = os.pipe()
+        launched = queue.Queue()
+        outcomes = queue.Queue()
+        real_popen = subprocess.Popen
+        thread = None
+        try:
+            def launch(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                launched.put(process)
+                return process
+            def run():
+                try:
+                    code = 'import os,sys,time; os.write(int(sys.argv[1]),b"R"); time.sleep(30)'
+                    _run_bounded([sys.executable, '-c', code, str(write_fd)],
+                                 env={}, pass_fds=(write_fd,), timeout=10)
+                    outcomes.put(None)
+                except Exception as exc:
+                    outcomes.put(exc)
+            with patch('langchain_sandbox_launch.subprocess.Popen', side_effect=launch):
+                thread = threading.Thread(target=run)
+                thread.start()
+                keeper = launched.get(timeout=2)
+                ready, _, _ = select.select([read_fd], [], [], 3)
+                self.assertTrue(ready, 'probe did not start')
+                self.assertEqual(os.read(read_fd, 1), b'R')
+                os.close(write_fd); write_fd = -1
+                keeper.kill()
+                result = outcomes.get(timeout=3)
+                self.assertIsInstance(result, RuntimeError)
+                self.assertIn('status closed prematurely', str(result))
+                ready, _, _ = select.select([read_fd], [], [], 2)
+                self.assertTrue(ready, 'running probe retained witness')
+                self.assertEqual(os.read(read_fd, 1), b'')
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+        finally:
+            if thread is not None:
+                thread.join(timeout=12)
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
     def test_probe_exec_failure_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, 'Probe exec failed'):
             _run_bounded(['/nonexistent-qualification-probe'], env={}, pass_fds=(), timeout=5)
