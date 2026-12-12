@@ -1,0 +1,26 @@
+import errno
+import socket
+import unittest
+from unittest.mock import MagicMock, patch
+
+from langchain_network_observation import observe_connect
+
+
+class ConnectObservationTests(unittest.TestCase):
+    def test_only_permission_errors_prove_denial(self):
+        for error, expected in ((errno.EPERM, 'denied'), (errno.EACCES, 'denied'),
+                                (errno.ENETUNREACH, 'unknown'), (errno.ETIMEDOUT, 'unknown'),
+                                (None, 'unknown')):
+            sock = MagicMock()
+            sock.__enter__.return_value.connect.side_effect = OSError(error, 'failure')
+            with self.subTest(error=error), patch('langchain_network_observation.socket.socket', return_value=sock):
+                self.assertEqual(observe_connect(socket.AF_INET, ('192.0.2.1', 443)),
+                                 {'result': expected, 'errno': error})
+                sock.__enter__.return_value.settimeout.assert_called_once_with(1)
+
+    def test_success_and_fixed_destination(self):
+        with patch('langchain_network_observation.socket.socket'):
+            self.assertEqual(observe_connect(socket.AF_INET6, ('2001:db8::1', 443)),
+                             {'result': 'connected', 'errno': None})
+            with self.assertRaises(ValueError):
+                observe_connect(socket.AF_INET, ('8.8.8.8', 443))
