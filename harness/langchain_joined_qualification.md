@@ -1,0 +1,9 @@
+# Joined LangChain control: caller qualification
+
+The driver at `langchain_joined_driver.py` exposes `async run(root, worker_python)` and does not install a network policy. A caller must not invoke it until an operating-system sandbox has been installed before Python starts and inherited by every descendant. A Python socket monkeypatch, environment variable, or a successful loopback exchange alone is not proof of containment.
+
+The caller needs an empty, owned, absolute directory under the host's `ZEO_ROOT`, pinned evaluator and worker interpreters, and a clean source head. It must fail on inherited provider credentials. It must await `run` and retain the returned scenario, score-artifact digest, request roles and shutdown record along with the exact source head, dirty state and interpreter identities. Capture errors and child cleanup as well; no output is a pass only if explicitly checked.
+
+Before starting the evaluator, qualify the actual sandbox profile and launch path on the target host: show loopback fixtures work; verify denial of IPv4 and IPv6 external destinations and DNS; verify the same policy after child and grandchild exec with each interpreter used; and check that attempted bypasses or unavailable sandbox machinery fail closed. Do not send a request outside the sandbox to test it. Retain the profile, probes, exit codes and bounded logs under `ZEO_ROOT/jobs`. A network-denial failure stops the job before any SDK or evaluator starts. Qualification must account for network capabilities available to the actual worker process tree; do not infer them from a single mocked process.
+
+Run provisioning, qualification and the control under a normal waiting `dt host-lock` after host access is cleared. Record the control result separately from the full repository gate. Scripted simulator and judge replies test wiring; they are not live model scores. No provider credential or paid work is authorized by this control.
