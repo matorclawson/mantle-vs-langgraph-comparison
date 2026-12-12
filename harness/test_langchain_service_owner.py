@@ -1,13 +1,42 @@
 import signal
+import os
 import socket
 import subprocess
 import sys
 import unittest
 
-from langchain_service_owner import run_owned_services
+from langchain_service_owner import read_ready_line, run_owned_services
 
 
 class OwnerTests(unittest.TestCase):
+    def test_readiness_is_bounded_and_preserves_following_bytes(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            with self.assertRaises(TimeoutError):
+                read_ready_line(read_fd, 0.05)
+            os.write(write_fd, b'ready\nlater')
+            self.assertEqual(read_ready_line(read_fd, 1), b'ready')
+            self.assertEqual(os.read(read_fd, 5), b'later')
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_readiness_refuses_closed_or_oversized_line(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            os.close(write_fd)
+            with self.assertRaises(RuntimeError):
+                read_ready_line(read_fd, 1)
+        finally:
+            os.close(read_fd)
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, b'x' * 4097)
+            with self.assertRaises(ValueError):
+                read_ready_line(read_fd, 1)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
     def test_supervisor_kill_reaps_both_direct_services(self):
         command = [sys.executable, '-c', 'import time; time.sleep(30)']
         children = []

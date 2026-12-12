@@ -1,7 +1,31 @@
 """Experimental direct-parent owner; not yet wired into the joined driver."""
 import os
+import selectors
 import signal
 import subprocess
+import time
+
+
+def read_ready_line(fd, timeout):
+    """Read one bounded readiness line without consuming later protocol bytes."""
+    if type(fd) is not int or fd < 0 or type(timeout) not in (int, float) or not 0 < timeout <= 60:
+        raise ValueError('Expected a descriptor and a positive timeout at most 60 seconds')
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError('Service readiness timed out')
+            chunk = os.read(fd, 1)
+            if not chunk:
+                raise RuntimeError('Service closed before readiness')
+            if chunk == b'\n':
+                return bytes(data)
+            data.extend(chunk)
+            if len(data) > 4096:
+                raise ValueError('Service readiness line too long')
 
 
 def run_owned_services(supervisor_argv, service_argvs, *, env, ready, timeout,
