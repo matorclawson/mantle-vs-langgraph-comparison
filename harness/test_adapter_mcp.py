@@ -26,6 +26,17 @@ s.serve_forever()
 
 
 class MockMcpTests(unittest.TestCase):
+    def test_reserved_listener_authentication_and_ownership(self):
+        with TemporaryDirectory(dir=ROOT) as path, socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            reserved = listener.getsockname()[1]
+            with mock_mcp(sys.executable, 'x' * 32, log_path=Path(path) / 'mcp.log',
+                          timeout=3, command=[sys.executable, '-c', FAKE], listener=listener) as port:
+                self.assertEqual(port, reserved)
+                self.assertEqual(_status(port, 'wrong'), 401)
+                self.assertEqual(_status(port, 'x' * 32), 200)
+            self.assertEqual(listener.getsockname()[1], reserved)
+
     def test_authentication_and_shutdown_without_provider_keys(self):
         with TemporaryDirectory(dir=ROOT) as path:
             with mock_mcp(sys.executable, 'x' * 32, log_path=Path(path) / 'mcp.log',

@@ -5,9 +5,9 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import time
+from reserved_listener import service_listener
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,15 +29,13 @@ def _status(port, token):
 
 
 @contextmanager
-def mock_mcp(python, capability, *, log_path, timeout=30, command=None):
+def mock_mcp(python, capability, *, log_path, timeout=30, command=None, listener=None):
     if not isinstance(capability, str) or len(capability) < 24 or timeout <= 0:
         raise ValueError('Expected a capability and a positive timeout')
     env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'LANG') if key in os.environ}
     env.update(MCP_BANKING_TOKEN=capability, MCP_BIND_HOST='127.0.0.1',
                AUTH_ENABLED='true', PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(ROOT))
-    with socket.socket() as listener, open(log_path, 'x', encoding='utf-8') as log:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen()
+    with service_listener(listener) as listener, open(log_path, 'x', encoding='utf-8') as log:
         port = listener.getsockname()[1]
         argv = command or [str(python), '-B', str(ROOT / 'harness' / 'adapter_mcp_child.py')]
         process = subprocess.Popen([*argv, str(listener.fileno())], cwd=ROOT, env=env,

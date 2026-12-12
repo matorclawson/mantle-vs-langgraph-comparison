@@ -18,6 +18,20 @@ sys.stdin.read(); listener.close(); print(json.dumps({"state":"stopped"}),flush=
 
 
 class ProcessTests(unittest.TestCase):
+    def test_reserved_worker_listener_and_shutdown(self):
+        records = []
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            reserved = listener.getsockname()[1]
+            with worker_process([sys.executable, '-c', WORKER], {'fixture': 'scripted'},
+                                cwd=ROOT, env=dict(os.environ), timeout=3,
+                                on_stopped=records.append, listener=listener) as (port, _):
+                self.assertEqual(port, reserved)
+                with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
+                    self.assertEqual(client.recv(2), b'ok')
+            self.assertEqual(listener.getsockname()[1], reserved)
+        self.assertEqual(records, [{'state': 'stopped'}])
+
     def test_listener_and_shutdown(self):
         with worker_process([sys.executable, '-c', WORKER], {'fixture': 'scripted'},
                             cwd=ROOT, env=dict(os.environ), timeout=3) as (port, ready):

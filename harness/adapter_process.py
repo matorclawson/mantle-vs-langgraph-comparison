@@ -3,10 +3,10 @@ import json
 import os
 import selectors
 import signal
-import socket
 import subprocess
 import time
 from contextlib import contextmanager
+from reserved_listener import service_listener
 
 
 def read_record(stream, timeout):
@@ -36,13 +36,11 @@ def read_record(stream, timeout):
 
 
 @contextmanager
-def worker_process(argv, binding, *, cwd, env, timeout=15, on_stopped=None, stderr=None):
+def worker_process(argv, binding, *, cwd, env, timeout=15, on_stopped=None, stderr=None, listener=None):
     """Yield (port, ready); close stdin and verify the stopped worker on exit."""
     if timeout <= 0:
         raise ValueError('timeout must be positive')
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen()
+    with service_listener(listener) as listener:
         port = listener.getsockname()[1]
         proc = subprocess.Popen(
             [*argv, '--listener-fd', str(listener.fileno())], cwd=cwd, env=env,
