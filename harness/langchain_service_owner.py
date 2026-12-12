@@ -143,6 +143,25 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
         if remaining <= 0:
             raise subprocess.TimeoutExpired(supervisor_argv, timeout)
         result = supervisor.wait(timeout=remaining)
+        if result == 0:
+            for service, protocol in zip(services, service_protocols):
+                if protocol != 'worker-json':
+                    continue
+                if service.stdin is None:
+                    raise RuntimeError('Worker shutdown requires stdin')
+                service.stdin.close()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('Worker shutdown timed out')
+                try:
+                    record = json.loads(read_ready_line(service.stdout.fileno(), remaining))
+                except (ValueError, UnicodeError) as exc:
+                    raise RuntimeError('Invalid worker shutdown record') from exc
+                if not isinstance(record, dict) or record.get('state') != 'stopped':
+                    raise RuntimeError('Worker did not report shutdown')
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or service.wait(timeout=remaining) != 0:
+                    raise RuntimeError('Worker did not exit successfully')
     finally:
         for process in ([supervisor] if supervisor is not None else []) + services:
             if process.poll() is None:

@@ -75,13 +75,23 @@ class OwnerTests(unittest.TestCase):
     def test_worker_json_readiness_and_binding_input(self):
         worker = [sys.executable, '-c',
                   'import json,sys,time; assert json.loads(sys.stdin.readline()) == {"fixture": 1}; '
-                  'print(json.dumps({"state":"ready"}),flush=True); time.sleep(30)']
+                  'print(json.dumps({"state":"ready"}),flush=True); sys.stdin.read(); '
+                  'print(json.dumps({"state":"stopped"}),flush=True)']
         other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
         supervisor = [sys.executable, '-c', 'pass']
         result, children = run_owned_services(supervisor, [other, worker], env={}, timeout=5,
             service_inputs=(None, b'{"fixture":1}\n'), service_protocols=('line', 'worker-json'))
         self.assertEqual(result, 0)
-        self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
+        self.assertEqual(children, (-signal.SIGKILL, 0))
+
+    def test_worker_missing_shutdown_record_is_refused(self):
+        worker = [sys.executable, '-c',
+                  'import sys; sys.stdin.readline(); print("{\\"state\\":\\"ready\\"}",flush=True); '
+                  'sys.stdin.read()']
+        other = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
+        with self.assertRaises(RuntimeError):
+            run_owned_services([sys.executable, '-c', 'pass'], [other, worker], env={}, timeout=5,
+                service_inputs=(None, b'{}\n'), service_protocols=('line', 'worker-json'))
 
     def test_mcp_authenticated_readiness_with_reserved_listener(self):
         with socket.socket() as listener:
