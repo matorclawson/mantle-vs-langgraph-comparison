@@ -72,7 +72,10 @@ async def observe(timeout=15):
                                 while GET_STREAM_KEY not in transport._request_streams:
                                     await asyncio.sleep(0.01)
                                 result = await session.call_tool('get_accounts', {'customer_id': 'CUST_001'})
-                                if result.isError or result.structuredContent != {'accounts': mock_data.ACCOUNTS}:
+                                content = result.structuredContent
+                                if content is None and len(result.content) == 1 and result.content[0].type == 'text':
+                                    content = json.loads(result.content[0].text)
+                                if result.isError or content != {'accounts': mock_data.ACCOUNTS}:
                                     raise RuntimeError('Mock tool response mismatch')
                         while GET_STREAM_KEY in transport._request_streams:
                             await asyncio.sleep(0.01)
