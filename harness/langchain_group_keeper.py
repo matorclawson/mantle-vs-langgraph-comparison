@@ -114,15 +114,27 @@ def main():
     if control_fd is not None:
         write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
         await_release(control_fd, timeout)
-    child = os.fork()
+    exec_r, exec_w = os.pipe()
+    try:
+        child = os.fork()
+    except BaseException:
+        os.close(exec_r)
+        os.close(exec_w)
+        raise
     if child == 0:
+        os.close(exec_r)
         try:
             os.close(status_fd)
             if control_fd is not None:
                 os.close(control_fd)
             os.execvpe(command[0], command, os.environ)
         except BaseException:
+            try:
+                os.write(exec_w, b'F')
+            except OSError:
+                pass
             os._exit(127)
+    os.close(exec_w)
     for fd in service_fds:
         os.close(fd)
     if control_fd is None:
@@ -137,7 +149,15 @@ def main():
                 pid, status = os.waitpid(child, os.WNOHANG)
                 if pid == child:
                     break
-    record = (json.dumps({'returncode': os.waitstatus_to_exitcode(status)}) + '\n').encode()
+    exec_failure = os.read(exec_r, 2)
+    os.close(exec_r)
+    if exec_failure not in (b'', b'F'):
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+        raise RuntimeError('Invalid exec failure indication')
+    result = {'returncode': os.waitstatus_to_exitcode(status)}
+    if exec_failure:
+        result['exec_failed'] = True
+    record = (json.dumps(result) + '\n').encode()
     try:
         write_status(status_fd, record, 2, control_fd)
     except (OSError, RuntimeError, TimeoutError):
