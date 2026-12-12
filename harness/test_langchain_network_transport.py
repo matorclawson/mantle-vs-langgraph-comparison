@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import Mock
 
-from langchain_network_transport import collect_chain
-from langchain_sandbox_launch import ProbeResult, SANDBOX_EXEC
+from langchain_network_transport import collect_chain, experimental_same_group_watchdog
+from langchain_sandbox_launch import OUTPUT_LIMIT, ProbeResult, SANDBOX_EXEC
 from test_langchain_sandbox_evidence import complete
 
 
@@ -16,6 +18,17 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_experimental_watchdog_bounds_blocked_fixture_and_output(self):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            experimental_same_group_watchdog([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                             env={}, pass_fds=(), timeout=0.5)
+        bounded = experimental_same_group_watchdog(
+            [sys.executable, '-c', 'import os; os.write(1,b"x"*70000)'],
+            env={}, pass_fds=(), timeout=5)
+        self.assertEqual(bounded.returncode, 0)
+        self.assertEqual(len(bounded.stdout), OUTPUT_LIMIT)
+        self.assertTrue(bounded.stdout_truncated)
+
     def test_only_fixed_command_is_passed_to_external_transport(self):
         transport = Mock(return_value=result())
         response = collect_chain('/eval/python', 1234, b'x' * 32, env={'PATH': '/bin'},

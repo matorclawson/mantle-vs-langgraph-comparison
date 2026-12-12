@@ -9,8 +9,18 @@ import os
 from pathlib import Path
 
 from langchain_sandbox_evidence import validate_chain_result
-from langchain_sandbox_launch import SANDBOX_EXEC, _validate_timeout
+from langchain_sandbox_launch import SANDBOX_EXEC, _run_bounded, _validate_timeout
 from langchain_sandbox_profile import profile_for_loopback_ports
+
+
+def experimental_same_group_watchdog(argv, *, env, pass_fds, timeout):
+    """Bound a controlled process while a keeper remains alive.
+
+    This is not a whole-tree boundary: keeper or owner death, session escape,
+    and fork/cleanup races are not covered. Do not use it for a real network
+    chain without independently qualified lifetime containment and policy.
+    """
+    return _run_bounded(argv, env=env, pass_fds=pass_fds, timeout=timeout)
 
 
 def collect_chain(interpreter, port, challenge, *, env, timeout, transport):
