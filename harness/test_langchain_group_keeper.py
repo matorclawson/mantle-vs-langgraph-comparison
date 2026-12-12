@@ -175,3 +175,33 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_full_exit_status_pipe_stops_keeper(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        process = None
+        try:
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '3', sys.executable,
+                                        '-c', 'pass'], pass_fds=(control_r, status_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(control_r); control_r = -1
+            with selectors.DefaultSelector() as selector:
+                selector.register(status_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'state': 'ready', 'version': 1})
+            os.set_blocking(status_w, False)
+            while True:
+                try:
+                    os.write(status_w, b'x' * 4096)
+                except BlockingIOError:
+                    break
+            os.write(control_w, b'RELEASE\n')
+            self.assertEqual(process.wait(timeout=4), -signal.SIGKILL)
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w):
+                if fd >= 0:
+                    os.close(fd)

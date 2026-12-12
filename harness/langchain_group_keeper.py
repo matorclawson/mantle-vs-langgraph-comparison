@@ -35,25 +35,24 @@ def await_release(fd, timeout):
     raise ValueError('Invalid keeper release')
 
 
-def write_ready(fd, timeout):
-    """Publish a bounded readiness record before accepting release."""
+def write_status(fd, data, timeout):
+    """Publish a bounded status record without waiting indefinitely."""
     if not 0 < timeout <= 60:
         raise ValueError('Invalid readiness timeout')
     deadline = time.monotonic() + timeout
-    data = b'{"state":"ready","version":1}\n'
     os.set_blocking(fd, False)
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_WRITE)
         while data:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not selector.select(remaining):
-                raise TimeoutError('Keeper readiness write timed out')
+                raise TimeoutError('Keeper status write timed out')
             try:
                 written = os.write(fd, data)
             except BlockingIOError:
                 continue
             if written <= 0:
-                raise RuntimeError('Keeper readiness write failed')
+                raise RuntimeError('Keeper status write failed')
             data = data[written:]
 
 
@@ -71,7 +70,7 @@ def main():
             raise ValueError('Control and status descriptors must differ')
         try:
             timeout = float(sys.argv[4])
-            write_ready(status_fd, timeout)
+            write_status(status_fd, b'{"state":"ready","version":1}\n', timeout)
             await_release(control_fd, timeout)
         finally:
             os.close(control_fd)
@@ -87,8 +86,13 @@ def main():
             os._exit(127)
     _, status = os.waitpid(child, 0)
     record = (json.dumps({'returncode': os.waitstatus_to_exitcode(status)}) + '\n').encode()
-    if os.write(status_fd, record) != len(record):
-        raise RuntimeError('Could not report service exit')
+    try:
+        write_status(status_fd, record, 2)
+    except (OSError, RuntimeError, TimeoutError):
+        # Retain the session anchor until the group is stopped. This does not
+        # cover escaped descendants or establish verified teardown.
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+        raise
     os.close(status_fd)
     while True:
         signal.pause()
