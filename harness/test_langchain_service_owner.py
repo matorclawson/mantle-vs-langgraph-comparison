@@ -1,10 +1,12 @@
 import signal
 import json
 import os
+import queue
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -65,6 +67,59 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(result, -signal.SIGKILL)
         self.assertEqual(children, (-signal.SIGKILL, -signal.SIGKILL))
         self.assertEqual(records, ())
+
+    def test_external_supervisor_kill_stops_same_group_descendants(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            children = [str(Path(directory) / f'child-{n}') for n in range(2)]
+            script = ('import pathlib,subprocess,sys,time; '
+                      'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2]]); '
+                      'p=pathlib.Path(sys.argv[2]+".ready"); '
+                      'deadline=time.monotonic()+3; '
+                      '\nwhile not p.exists() and time.monotonic()<deadline: time.sleep(.01)\n'
+                      'assert p.exists(); '
+                      'print("READY",flush=True); time.sleep(8)')
+            descendant = ('import pathlib,sys,time; pathlib.Path(sys.argv[1]+".ready").touch(); time.sleep(2); '
+                          'pathlib.Path(sys.argv[1]).write_text("survived")')
+            services = [[sys.executable, '-c', script, descendant, marker] for marker in children]
+            supervisor = [sys.executable, '-c', 'import time; time.sleep(8)']
+            started, outcomes = queue.Queue(), queue.Queue()
+            release = threading.Event()
+            real_popen = subprocess.Popen
+            def launch(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                if args[0] == supervisor:
+                    real_wait = process.wait
+                    def guarded_wait(*wait_args, **wait_kwargs):
+                        if not release.wait(5):
+                            raise TimeoutError('Test did not release supervisor wait')
+                        return real_wait(*wait_args, **wait_kwargs)
+                    process.wait = guarded_wait
+                    started.put(process)
+                return process
+            def run_owner():
+                try:
+                    outcomes.put(run_owned_services(supervisor, services, env={}, timeout=6))
+                except BaseException as exc:
+                    outcomes.put(exc)
+            with patch('langchain_service_owner.subprocess.Popen', side_effect=launch):
+                thread = threading.Thread(target=run_owner)
+                thread.start()
+                try:
+                    process = started.get(timeout=5)
+                    # Its direct parent is this test process and wait is held,
+                    # so its PID cannot be reused before this signal.
+                    os.kill(process.pid, signal.SIGKILL)
+                finally:
+                    release.set()
+                thread.join(timeout=8)
+            self.assertFalse(thread.is_alive())
+            result = outcomes.get_nowait()
+            if isinstance(result, BaseException):
+                raise result
+            self.assertEqual(result[0], -signal.SIGKILL)
+            self.assertEqual(result[1], (-signal.SIGKILL, -signal.SIGKILL))
+            time.sleep(2.2)
+            self.assertFalse(any(Path(path).exists() for path in children))
 
     def test_supervisor_timeout_reaps_direct_services(self):
         command = [sys.executable, '-c', 'import time; print("READY",flush=True); time.sleep(30)']
