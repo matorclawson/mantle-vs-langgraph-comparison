@@ -97,6 +97,18 @@ def main():
         result = {'outcome': 'unknown', 'error_type': type(error).__name__}
         if type(error) is RuntimeError:
             result['reason'] = str(error)
+        if isinstance(error, BaseExceptionGroup):
+            pending = [error]
+            types = []
+            while pending:
+                current = pending.pop()
+                if isinstance(current, BaseExceptionGroup):
+                    pending.extend(current.exceptions)
+                else:
+                    types.append(type(current).__name__)
+                    if type(current) is RuntimeError and str(current) == 'Mock tool response mismatch':
+                        result['reason'] = 'Mock tool response mismatch'
+            result['leaf_error_types'] = sorted(types)
         print(json.dumps(result))
         return 1
     result['outcome'] = 'observed' if result['server_error_count'] == 0 else 'unknown'
