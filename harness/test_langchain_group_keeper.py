@@ -557,3 +557,30 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (status_r, status_w, witness_r, witness_w, gate_r, gate_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_release_followed_by_preexisting_eof_does_not_launch(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        process = None
+        try:
+            os.write(control_w, b'RELEASE\n')
+            os.close(control_w); control_w = -1
+            code = 'import os,sys; os.write(int(sys.argv[1]),b"X")'
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '2', '--service-fds',
+                                        str(witness_w), sys.executable, '-c', code, str(witness_w)],
+                                       pass_fds=(control_r, status_w, witness_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(control_r); control_r = -1
+            os.close(status_w); status_w = -1
+            os.close(witness_w); witness_w = -1
+            self.assertNotEqual(process.wait(timeout=3), 0)
+            self.assertEqual(os.read(witness_r, 1), b'')
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)

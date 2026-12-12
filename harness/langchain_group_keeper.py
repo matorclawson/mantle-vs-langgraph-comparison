@@ -32,6 +32,10 @@ def await_release(fd, timeout):
             if part == b'\n':
                 if data != b'RELEASE\n':
                     raise ValueError('Invalid keeper release')
+                # Already-visible EOF or extra data revokes the release. This
+                # point-in-time observation cannot close the later fork race.
+                if selector.select(0):
+                    raise RuntimeError('Keeper owner channel lost or sent extra data')
                 return
     raise ValueError('Invalid keeper release')
 
