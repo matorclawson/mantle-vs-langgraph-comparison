@@ -29,6 +29,25 @@ def read_ready_line(fd, timeout):
                 raise ValueError('Service readiness line too long')
 
 
+def write_startup(fd, data, deadline):
+    """Write startup bytes without blocking past the shared monotonic deadline."""
+    os.set_blocking(fd, False)
+    offset = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_WRITE)
+        while offset < len(data):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError('Service startup write timed out')
+            try:
+                count = os.write(fd, data[offset:])
+            except BlockingIOError:
+                continue
+            if count <= 0:
+                raise RuntimeError('Service startup write made no progress')
+            offset += count
+
+
 def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                        service_pass_fds=((), ()), service_inputs=(None, None),
                        service_protocols=('line', 'line')):
@@ -62,8 +81,7 @@ def run_owned_services(supervisor_argv, service_argvs, *, env, timeout,
                                              stdout=subprocess.PIPE,
                                              stderr=subprocess.DEVNULL))
             if service_input is not None:
-                services[-1].stdin.write(service_input)
-                services[-1].stdin.flush()
+                write_startup(services[-1].stdin.fileno(), service_input, deadline)
         for service, protocol in zip(services, service_protocols):
             remaining = deadline - time.monotonic()
             if remaining <= 0:

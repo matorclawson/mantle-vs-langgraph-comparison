@@ -3,12 +3,28 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import unittest
 
-from langchain_service_owner import read_ready_line, run_owned_services
+from langchain_service_owner import read_ready_line, run_owned_services, write_startup
 
 
 class OwnerTests(unittest.TestCase):
+    def test_startup_write_times_out_on_full_pipe(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            os.set_blocking(write_fd, False)
+            while True:
+                try:
+                    os.write(write_fd, b'x' * 4096)
+                except BlockingIOError:
+                    break
+            with self.assertRaises(TimeoutError):
+                write_startup(write_fd, b'x', time.monotonic() + 0.05)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
     def test_readiness_is_bounded_and_preserves_following_bytes(self):
         read_fd, write_fd = os.pipe()
         try:
