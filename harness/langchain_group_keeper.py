@@ -75,6 +75,17 @@ def main():
     else:
         control_fd = None
         command = sys.argv[2:]
+    service_fds = []
+    if command and command[0] == '--service-fds':
+        if len(command) < 3:
+            raise ValueError('Expected service descriptor list and command')
+        service_fds = [int(value) for value in command[1].split(',')]
+        if (len(set(service_fds)) != len(service_fds)
+                or any(fd < 3 or fd in (status_fd, control_fd) for fd in service_fds)):
+            raise ValueError('Invalid service descriptor list')
+        for fd in service_fds:
+            os.fstat(fd)
+        command = command[2:]
     child = os.fork()
     if child == 0:
         try:
@@ -84,6 +95,8 @@ def main():
             os.execvpe(command[0], command, os.environ)
         except BaseException:
             os._exit(127)
+    for fd in service_fds:
+        os.close(fd)
     if control_fd is None:
         _, status = os.waitpid(child, 0)
     else:

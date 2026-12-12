@@ -321,3 +321,40 @@ class KeeperReleaseTests(unittest.TestCase):
             for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
                 if fd >= 0:
                     os.close(fd)
+
+    def test_keeper_closes_explicit_service_descriptor_after_fork(self):
+        control_r, control_w = os.pipe()
+        status_r, status_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        process = None
+        try:
+            code = 'import os,sys; os.write(int(sys.argv[1]),b"R")'
+            process = subprocess.Popen([sys.executable, '-B', str(KEEPER), str(status_w),
+                                        '--control', str(control_r), '3', '--service-fds',
+                                        str(witness_w), sys.executable, '-c', code, str(witness_w)],
+                                       pass_fds=(control_r, status_w, witness_w),
+                                       start_new_session=True, env={}, stderr=subprocess.DEVNULL)
+            os.close(control_r); control_r = -1
+            os.close(status_w); status_w = -1
+            os.close(witness_w); witness_w = -1
+            with selectors.DefaultSelector() as selector:
+                selector.register(status_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'state': 'ready', 'version': 1})
+                os.write(control_w, b'RELEASE\n')
+                self.assertTrue(selector.select(2))
+                self.assertEqual(json.loads(os.read(status_r, 4096)), {'returncode': 0})
+                selector.unregister(status_r)
+                selector.register(witness_r, selectors.EVENT_READ)
+                self.assertTrue(selector.select(2))
+                self.assertEqual(os.read(witness_r, 1), b'R')
+                self.assertTrue(selector.select(2))
+                self.assertEqual(os.read(witness_r, 1), b'')
+                self.assertIsNone(process.poll())
+        finally:
+            if process is not None and process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=2)
+            for fd in (control_r, control_w, status_r, status_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)
