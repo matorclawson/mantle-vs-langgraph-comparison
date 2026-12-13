@@ -37,6 +37,10 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         ('addr', ctypes.c_void_p), ('value', ctypes.c_void_p),
                         ('band', ctypes.c_long), ('pad', ctypes.c_ulong * 7)]
 
+        self.assertEqual(ctypes.sizeof(Siginfo), 104)
+        self.assertEqual(Siginfo.pid.offset, 12)
+        self.assertEqual(Siginfo.status.offset, 20)
+
         libc = ctypes.CDLL(None, use_errno=True)
         waitid = libc.waitid
         waitid.argtypes = [ctypes.c_int, ctypes.c_uint,
