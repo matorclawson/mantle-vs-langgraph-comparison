@@ -39,6 +39,18 @@ def _keeper_record(line):
     return record
 
 
+def _keeper_ready(record):
+    if (set(record) != {'state', 'version'} or record['state'] != 'ready'
+            or type(record['version']) is not int or record['version'] != 1):
+        raise RuntimeError('Keeper readiness invalid')
+
+
+def _keeper_exit(record):
+    if set(record) != {'returncode'} or type(record['returncode']) is not int:
+        raise RuntimeError('Probe exec failed or exit status invalid')
+    return record['returncode']
+
+
 @dataclass(frozen=True)
 class ProbeResult:
     returncode: int
@@ -107,16 +119,13 @@ def _run_bounded(argv, *, env, pass_fds, timeout):
                             status_data = bytearray(rest)
                             record = _keeper_record(line)
                             if not ready:
-                                if record != {'state': 'ready', 'version': 1}:
-                                    raise RuntimeError('Keeper readiness invalid')
+                                _keeper_ready(record)
                                 os.write(control_w, b'RELEASE\n')
                                 ready = True
                             else:
-                                if result is not None or set(record) not in ({'returncode'}, {'returncode', 'exec_failed'}):
+                                if result is not None:
                                     raise RuntimeError('Keeper exit status invalid')
-                                if type(record['returncode']) is not int or record.get('exec_failed'):
-                                    raise RuntimeError('Probe exec failed or exit status invalid')
-                                result = record['returncode']
+                                result = _keeper_exit(record)
                     else:
                         name = key.data
                         room = OUTPUT_LIMIT - len(streams[name])

@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock
 
 from langchain_network_transport import collect_chain, experimental_same_group_watchdog
-from langchain_sandbox_launch import OUTPUT_LIMIT, ProbeResult, SANDBOX_EXEC, _keeper_record
+from langchain_sandbox_launch import (
+    OUTPUT_LIMIT, ProbeResult, SANDBOX_EXEC, _keeper_exit, _keeper_ready, _keeper_record,
+)
 from test_langchain_sandbox_evidence import complete
 
 
@@ -21,6 +23,18 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_keeper_status_requires_exact_protocol_types(self):
+        _keeper_ready({'state': 'ready', 'version': 1})
+        self.assertEqual(_keeper_exit({'returncode': 0}), 0)
+        for version in (True, 1.0, '1', None):
+            with self.subTest(version=version), self.assertRaises(RuntimeError):
+                _keeper_ready({'state': 'ready', 'version': version})
+        for record in ({'returncode': False}, {'returncode': 0.0},
+                       {'returncode': 0, 'exec_failed': False},
+                       {'returncode': 127, 'exec_failed': True}):
+            with self.subTest(record=record), self.assertRaises(RuntimeError):
+                _keeper_exit(record)
+
     def test_keeper_status_rejects_ambiguous_or_nonobject_json(self):
         self.assertEqual(_keeper_record(b'{"returncode":0}'), {'returncode': 0})
         for record in (b'{"returncode":1,"returncode":0}',
