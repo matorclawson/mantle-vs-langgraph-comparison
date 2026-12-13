@@ -60,3 +60,46 @@ class NativeChildListTests(unittest.TestCase):
             for child in children:
                 _, status = os.waitpid(child, 0)
                 self.assertEqual(status, 0)
+
+
+class NativeFailureClassificationTests(unittest.TestCase):
+    def test_unavailable_library_and_symbol_are_unknown(self):
+        from unittest.mock import patch
+        from langchain_libproc_classification import observe_own_children
+
+        with patch("sys.platform", "darwin"):
+            with patch("ctypes.CDLL", side_effect=OSError("unavailable")):
+                self.assertEqual(observe_own_children(4), ListObservation("unknown"))
+            with patch("ctypes.CDLL", return_value=object()):
+                self.assertEqual(observe_own_children(4), ListObservation("unknown"))
+
+    def test_wrong_integer_width_refuses_before_loading(self):
+        from unittest.mock import patch
+        from langchain_libproc_classification import observe_own_children
+
+        with patch("sys.platform", "darwin"), patch("ctypes.sizeof", return_value=8):
+            with patch("ctypes.CDLL") as load:
+                self.assertEqual(observe_own_children(4), ListObservation("unknown"))
+                load.assert_not_called()
+
+    def test_interrupted_native_result_is_unknown_and_errno_is_cleared(self):
+        import ctypes
+        from unittest.mock import patch
+        from langchain_libproc_classification import observe_own_children
+
+        class Interrupted:
+            def __call__(self, _pid, _buf, _size):
+                self.observed_errno = ctypes.get_errno()
+                ctypes.set_errno(errno.EINTR)
+                return 0
+
+        class Library:
+            proc_listchildpids = Interrupted()
+
+        ctypes.set_errno(errno.EPERM)
+        try:
+            with patch("sys.platform", "darwin"), patch("ctypes.CDLL", return_value=Library()):
+                self.assertEqual(observe_own_children(4), ListObservation("unknown"))
+            self.assertEqual(Library.proc_listchildpids.observed_errno, 0)
+        finally:
+            ctypes.set_errno(0)
