@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 from langchain_network_transport import collect_chain, experimental_same_group_watchdog
-from langchain_sandbox_launch import OUTPUT_LIMIT, ProbeResult, SANDBOX_EXEC
+from langchain_sandbox_launch import OUTPUT_LIMIT, ProbeResult, SANDBOX_EXEC, _keeper_record
 from test_langchain_sandbox_evidence import complete
 
 
@@ -21,6 +21,14 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_keeper_status_rejects_ambiguous_or_nonobject_json(self):
+        self.assertEqual(_keeper_record(b'{"returncode":0}'), {'returncode': 0})
+        for record in (b'{"returncode":1,"returncode":0}',
+                       b'{"state":"bad","state":"ready","version":1}',
+                       b'[]', b'null', b'{'):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                _keeper_record(record)
+
     def test_closed_output_does_not_turn_hung_service_into_success(self):
         read_fd, write_fd = os.pipe()
         try:

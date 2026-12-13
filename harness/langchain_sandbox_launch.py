@@ -23,6 +23,22 @@ SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 OUTPUT_LIMIT = 65536
 
 
+def _keeper_record(line):
+    """Reject ambiguous JSON status records from the keeper."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate keeper status field')
+            result[key] = value
+        return result
+
+    record = json.loads(line, object_pairs_hook=unique_object)
+    if not isinstance(record, dict):
+        raise ValueError('Keeper status must be an object')
+    return record
+
+
 @dataclass(frozen=True)
 class ProbeResult:
     returncode: int
@@ -89,7 +105,7 @@ def _run_bounded(argv, *, env, pass_fds, timeout):
                         while b'\n' in status_data:
                             line, _, rest = status_data.partition(b'\n')
                             status_data = bytearray(rest)
-                            record = json.loads(line)
+                            record = _keeper_record(line)
                             if not ready:
                                 if record != {'state': 'ready', 'version': 1}:
                                     raise RuntimeError('Keeper readiness invalid')
