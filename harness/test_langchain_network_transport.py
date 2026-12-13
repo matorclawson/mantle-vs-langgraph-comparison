@@ -24,6 +24,22 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_watchdog_refuses_exit_record_from_dead_keeper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / 'fake_keeper.py'
+            fake.write_text(
+                'import os, sys\n'
+                'status, control = int(sys.argv[1]), int(sys.argv[3])\n'
+                'os.write(status, b"{\\"state\\":\\"ready\\",\\"version\\":1}\\n")\n'
+                'assert os.read(control, 32) == b"RELEASE\\n"\n'
+                'os.write(status, b"{\\"returncode\\":0}\\n")\n'
+            )
+            with patch('langchain_sandbox_launch.Path') as keeper_path:
+                keeper_path.return_value.with_name.return_value = fake
+                with self.assertRaises((RuntimeError, PermissionError)):
+                    experimental_same_group_watchdog(
+                        [sys.executable, '-c', 'pass'], env={}, pass_fds=(), timeout=5)
+
     def test_watchdog_rejects_malformed_exit_after_release(self):
         for status, error in ((b'{"returncode":1,"returncode":0}\n', ValueError),
                               (b'{"returncode":false}\n', RuntimeError)):
