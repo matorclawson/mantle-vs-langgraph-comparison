@@ -292,9 +292,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
             self.assertEqual(child.stdout.read(1), b'R')
             # waitpid reaps only the owned session leader; the grandchild's
             # witness proves it ran afterward, not its eventual process death.
-            pid, status = os.waitpid(child.pid, 0)
-            child.returncode = os.waitstatus_to_exitcode(status)
-            self.assertEqual((pid, child.returncode), (child.pid, 32))
+            self.assertEqual(child.wait(timeout=3), 32)
             os.write(release_w, b'X')
             self.assertTrue(select.select([witness_r], [], [], 3)[0])
             self.assertEqual(os.read(witness_r, 1), b'A')
