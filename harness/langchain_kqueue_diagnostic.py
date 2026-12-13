@@ -5,6 +5,7 @@ direct child held on a pipe until its event registration completes.
 """
 import os
 import errno
+import ctypes
 import select
 import subprocess
 import sys
@@ -25,6 +26,69 @@ def classify_observations(pid, first, second):
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_native_waitid_nonreaping_direct_child_diagnostic(self):
+        # Values and layout are from the target's macOS SDK sys/wait.h and
+        # sys/signal.h, not a portable Python waitid interface.
+        class Siginfo(ctypes.Structure):
+            _fields_ = [('signo', ctypes.c_int), ('error', ctypes.c_int),
+                        ('code', ctypes.c_int), ('pid', ctypes.c_int),
+                        ('uid', ctypes.c_uint), ('status', ctypes.c_int),
+                        ('addr', ctypes.c_void_p), ('value', ctypes.c_void_p),
+                        ('band', ctypes.c_long), ('pad', ctypes.c_ulong * 7)]
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        waitid = libc.waitid
+        waitid.argtypes = [ctypes.c_int, ctypes.c_uint,
+                           ctypes.POINTER(Siginfo), ctypes.c_int]
+        waitid.restype = ctypes.c_int
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.read(0, 1); os._exit(29)'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True)
+        try:
+            with closing(select.kqueue()) as queue:
+                event = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
+                                     flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                                     fflags=select.KQ_NOTE_EXIT)
+                queue.control([event], 0, 0)
+                child.stdin.write(b'x')
+                child.stdin.flush()
+                observed = queue.control(None, 1, 3)
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(observed[0].ident, child.pid)
+                self.assertTrue(observed[0].fflags & select.KQ_NOTE_EXIT)
+                self.assertFalse(observed[0].flags & select.KQ_EV_ERROR)
+                for _ in range(2):
+                    info = Siginfo()
+                    result = waitid(1, child.pid, ctypes.byref(info), 0x25)
+                    if result != 0:
+                        print('native waitid unavailable errno:', ctypes.get_errno(), flush=True)
+                        break
+                    self.assertEqual(info.pid, child.pid)
+                    self.assertEqual(info.status, 29)
+                else:
+                    print('native waitid observed exit twice without reaping', flush=True)
+                # Verify the exact status remains waitable; do not use Popen's
+                # ECHILD fallback, which can conceal an earlier reap.
+                pid, status = os.waitpid(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                self.assertEqual(pid, child.pid)
+                self.assertEqual(child.returncode, 29)
+        finally:
+            child.stdin.close()
+            if child.returncode is None:
+                try:
+                    pid, status = os.waitpid(child.pid, os.WNOHANG)
+                except ChildProcessError:
+                    child.returncode = 255  # Ownership was lost; never signal it.
+                else:
+                    if pid:
+                        child.returncode = os.waitstatus_to_exitcode(status)
+                    else:
+                        child.kill()
+                        child.wait(timeout=2)
+
     def test_observation_disagreement_is_unknown(self):
         event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
                                 flags=0, fflags=select.KQ_NOTE_EXIT)
