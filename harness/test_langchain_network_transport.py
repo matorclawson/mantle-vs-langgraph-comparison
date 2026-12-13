@@ -1,5 +1,7 @@
 import json
+import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import unittest
@@ -18,6 +20,29 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_timeout_closes_witness_for_signal_resistant_owned_service(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            program = (
+                'import os, signal, time; '
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                f'os.write({write_fd}, b"ready\\n"); '
+                'time.sleep(30)'
+            )
+            with self.assertRaises(subprocess.TimeoutExpired):
+                experimental_same_group_watchdog(
+                    [sys.executable, '-c', program], env={}, pass_fds=(write_fd,), timeout=2)
+            os.close(write_fd)
+            write_fd = -1
+            self.assertTrue(select.select([read_fd], [], [], 2)[0], 'witness did not become readable')
+            self.assertEqual(os.read(read_fd, 64), b'ready\n')
+            self.assertTrue(select.select([read_fd], [], [], 2)[0], 'witness did not close')
+            self.assertEqual(os.read(read_fd, 1), b'')
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
     def test_experimental_watchdog_bounds_blocked_fixture_and_output(self):
         with self.assertRaises(subprocess.TimeoutExpired):
             experimental_same_group_watchdog([sys.executable, '-c', 'import time; time.sleep(30)'],
