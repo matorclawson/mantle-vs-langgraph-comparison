@@ -111,8 +111,13 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 print('native waitid observed exit before event collection', flush=True)
                 ctypes.set_errno(0)
                 result = waitid(1, child.pid, None, 0x25)
+                native_errno = ctypes.get_errno()
                 print('native waitid null siginfo:', result,
-                      'errno:', ctypes.get_errno(), flush=True)
+                      'errno:', native_errno, flush=True)
+                self.assertEqual((result, native_errno), (-1, errno.EFAULT))
+                # An error never becomes an exit, even if the output buffer
+                # still contains fields from a preceding successful call.
+                self.assertEqual(classify_native_wait(result, info, child.pid), 'unknown')
                 observed = queue.control(None, 1, 3)
                 self.assertEqual(len(observed), 1)
                 self.assertEqual(observed[0].ident, child.pid)
