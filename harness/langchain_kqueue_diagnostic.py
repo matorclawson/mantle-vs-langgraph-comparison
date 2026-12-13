@@ -13,6 +13,52 @@ from contextlib import closing
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_disabled_registration_across_child_exit(self):
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.read(0, 1); os._exit(28)'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True)
+        try:
+            with closing(select.kqueue()) as witness, closing(select.kqueue()) as disabled:
+                registration = select.kevent(
+                    child.pid, filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                    fflags=select.KQ_NOTE_EXIT)
+                witness.control([registration], 0, 0)
+                disabled.control([registration], 0, 0)
+                disable = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
+                                        flags=select.KQ_EV_DISABLE)
+                disabled.control([disable], 0, 0)
+                child.stdin.write(b'x')
+                child.stdin.flush()
+                observed = witness.control(None, 1, 3)
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(observed[0].ident, child.pid)
+                self.assertTrue(observed[0].fflags & select.KQ_NOTE_EXIT)
+                self.assertFalse(observed[0].flags & select.KQ_EV_ERROR)
+                self.assertEqual(disabled.control(None, 1, 0), [])
+                enable = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
+                                       flags=select.KQ_EV_ENABLE)
+                try:
+                    disabled.control([enable], 0, 0)
+                except OSError as exc:
+                    print('disabled observer re-enable errno:', exc.errno, flush=True)
+                else:
+                    events = disabled.control(None, 1, 0.2)
+                    print('disabled observer events after enable:', len(events), flush=True)
+                    if events:
+                        self.assertEqual(len(events), 1)
+                        self.assertEqual(events[0].ident, child.pid)
+                        self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+                        self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
+                self.assertEqual(child.wait(timeout=2), 28)
+        finally:
+            child.stdin.close()
+            if child.returncode is None:
+                child.kill()
+                child.wait(timeout=2)
+
     def test_registration_races_owned_child_exit(self):
         counts = {'event': 0, 'esrch': 0, 'no_event': 0}
         for _ in range(12):
