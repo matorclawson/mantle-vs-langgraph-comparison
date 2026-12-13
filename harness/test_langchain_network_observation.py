@@ -97,3 +97,33 @@ class ExecutorLifetimeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             release.set()
             self.assertTrue(await asyncio.to_thread(finished.wait, 2))
+
+    async def test_executor_shutdown_waits_for_cancelled_running_call(self):
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def blocking_call():
+            loop.call_soon_threadsafe(started.set)
+            try:
+                release.wait(timeout=3)
+            finally:
+                finished.set()
+
+        future = loop.run_in_executor(None, blocking_call)
+        shutdown = None
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            future.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await future
+            shutdown = asyncio.create_task(loop.shutdown_default_executor())
+            await asyncio.sleep(.05)
+            self.assertFalse(shutdown.done())
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+            if shutdown is not None:
+                await asyncio.wait_for(shutdown, timeout=2)
+        self.assertTrue(finished.is_set())
