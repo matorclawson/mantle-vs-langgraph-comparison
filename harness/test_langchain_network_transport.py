@@ -4,6 +4,7 @@ from pathlib import Path
 import select
 import subprocess
 import sys
+import threading
 import unittest
 from unittest.mock import Mock
 
@@ -20,6 +21,35 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_closed_witness_does_not_mean_service_exited(self):
+        read_fd, write_fd = os.pipe()
+        closed = threading.Event()
+        observed = []
+
+        def observe():
+            if select.select([read_fd], [], [], 5)[0]:
+                observed.append(os.read(read_fd, 16))
+                os.close(write_fd)
+                if select.select([read_fd], [], [], 5)[0]:
+                    observed.append(os.read(read_fd, 1))
+                    closed.set()
+
+        observer = threading.Thread(target=observe)
+        observer.start()
+        try:
+            program = (f'import os, time; os.write({write_fd}, b"ready\\n"); '
+                       f'os.close({write_fd}); time.sleep(30)')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                experimental_same_group_watchdog(
+                    [sys.executable, '-c', program], env={}, pass_fds=(write_fd,), timeout=3)
+            self.assertTrue(closed.is_set(), 'witness closure was not observed before timeout')
+            self.assertEqual(observed, [b'ready\n', b''])
+        finally:
+            observer.join(timeout=6)
+            os.close(read_fd)
+            if not observed:
+                os.close(write_fd)
+
     def test_timeout_closes_witness_for_signal_resistant_owned_service(self):
         read_fd, write_fd = os.pipe()
         try:
