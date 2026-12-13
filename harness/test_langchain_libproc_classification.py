@@ -103,3 +103,40 @@ class NativeFailureClassificationTests(unittest.TestCase):
             self.assertEqual(Library.proc_listchildpids.observed_errno, 0)
         finally:
             ctypes.set_errno(0)
+
+
+class NativeScopeTests(unittest.TestCase):
+    def test_child_helper_observes_its_own_scope_not_parents(self):
+        import os
+        import signal
+        import sys
+        from langchain_libproc_classification import observe_own_children
+
+        if sys.platform != "darwin":
+            self.skipTest("Darwin libproc only")
+        release_read, release_write = os.pipe()
+        report_read, report_write = os.pipe()
+        child = os.fork()
+        if child == 0:
+            try:
+                os.close(release_write)
+                os.close(report_read)
+                signal.alarm(8)
+                result = observe_own_children(8)
+                os.write(report_write, b"Y" if result == ListObservation("point", ()) else b"N")
+                os.read(release_read, 1)
+                os._exit(0)
+            except BaseException:
+                os._exit(2)
+        os.close(release_read)
+        os.close(report_write)
+        try:
+            self.assertEqual(os.read(report_read, 1), b"Y")
+            parent_result = observe_own_children(8)
+            self.assertEqual(parent_result.kind, "point")
+            self.assertIn(child, parent_result.pids)
+        finally:
+            os.close(release_write)
+            os.close(report_read)
+            _, status = os.waitpid(child, 0)
+            self.assertEqual(status, 0)
