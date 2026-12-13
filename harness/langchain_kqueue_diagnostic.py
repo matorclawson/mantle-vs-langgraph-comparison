@@ -13,6 +13,33 @@ from contextlib import closing
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_closed_observer_cannot_report_exit(self):
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.read(0, 1); os._exit(25)'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True)
+        try:
+            queue = select.kqueue()
+            try:
+                registration = select.kevent(
+                    child.pid, filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                    fflags=select.KQ_NOTE_EXIT)
+                queue.control([registration], 0, 0)
+            finally:
+                queue.close()
+            child.stdin.write(b'x')
+            child.stdin.flush()
+            with self.assertRaises(ValueError):
+                queue.control(None, 1, 0)
+            self.assertEqual(child.wait(timeout=2), 25)
+        finally:
+            child.stdin.close()
+            if child.returncode is None:
+                child.kill()
+                child.wait(timeout=2)
+
     def test_late_registration_after_observed_exit(self):
         child = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c',
@@ -35,12 +62,11 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 self.assertFalse(observed[0].flags & select.KQ_EV_ERROR)
                 # The first observer has not reaped the direct child, so its
                 # PID remains owned while the late registration is attempted.
-                try:
+                with self.assertRaises(OSError) as raised:
                     late.control([registration], 0, 0)
-                    events = late.control(None, 1, 0.2)
-                    print('late registration: accepted; events:', len(events), flush=True)
-                except OSError as exc:
-                    print('late registration: errno', exc.errno, flush=True)
+                self.assertEqual(raised.exception.errno, errno.ESRCH)
+                # Failed registration supplies no exit evidence on this queue.
+                self.assertEqual(late.control(None, 1, 0), [])
                 self.assertEqual(child.wait(timeout=2), 24)
         finally:
             child.stdin.close()
