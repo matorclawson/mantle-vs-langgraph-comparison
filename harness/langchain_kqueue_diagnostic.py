@@ -382,9 +382,18 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 os.write(release_w, b'X')
                 self.assertTrue(select.select([witness_r], [], [], 3)[0])
                 self.assertEqual(os.read(witness_r, 1), b'A')
-                self.assertEqual(child.wait(timeout=3), 33)
                 self.assertTrue(select.select([witness_r], [], [], 3)[0])
                 self.assertEqual(os.read(witness_r, 1), b'')
+                # EOF is not proof the descendant has exited. Keep the direct
+                # leader unreaped and record, rather than interpret, this probe.
+                try:
+                    os.killpg(child.pid, 0)
+                except OSError as exc:
+                    after_eof = ('error', exc.errno)
+                else:
+                    after_eof = ('success', 0)
+                print('post-witness-EOF group probe:', after_eof, flush=True)
+                self.assertEqual(child.wait(timeout=3), 33)
         finally:
             for fd in (release_r, release_w, witness_r, witness_w):
                 if fd >= 0:
