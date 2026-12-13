@@ -4,9 +4,10 @@ from pathlib import Path
 import select
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from langchain_network_transport import collect_chain, experimental_same_group_watchdog
 from langchain_sandbox_launch import (
@@ -23,6 +24,37 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_watchdog_never_releases_on_malformed_readiness(self):
+        for status, error in ((b'{"state":"wrong","state":"ready","version":1}\n', ValueError),
+                              (b'{"state":"ready","version":true}\n', RuntimeError)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                fake = Path(directory) / 'fake_keeper.py'
+                fake.write_text(
+                    'import os, sys\n'
+                    'status, control, witness = int(sys.argv[1]), int(sys.argv[3]), int(sys.argv[7])\n'
+                    'os.write(witness, b"R")\n'
+                    f'os.write(status, {status!r})\n'
+                    'if os.read(control, 32): os.write(witness, b"X")\n'
+                )
+                read_fd, write_fd = os.pipe()
+                try:
+                    with patch('langchain_sandbox_launch.Path') as keeper_path:
+                        keeper_path.return_value.with_name.return_value = fake
+                        with self.assertRaises(error):
+                            experimental_same_group_watchdog(
+                                [sys.executable, '-c', 'pass'], env={},
+                                pass_fds=(write_fd,), timeout=5)
+                    os.close(write_fd)
+                    write_fd = -1
+                    self.assertTrue(select.select([read_fd], [], [], 2)[0])
+                    self.assertEqual(os.read(read_fd, 16), b'R')
+                    self.assertTrue(select.select([read_fd], [], [], 2)[0])
+                    self.assertEqual(os.read(read_fd, 1), b'')
+                finally:
+                    os.close(read_fd)
+                    if write_fd >= 0:
+                        os.close(write_fd)
+
     def test_keeper_status_requires_exact_protocol_types(self):
         _keeper_ready({'state': 'ready', 'version': 1})
         self.assertEqual(_keeper_exit({'returncode': 0}), 0)
