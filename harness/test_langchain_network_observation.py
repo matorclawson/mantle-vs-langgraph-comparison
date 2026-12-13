@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import socket
 import unittest
@@ -70,3 +71,29 @@ class ConnectObservationTests(unittest.TestCase):
                 self.assertEqual(observe_dns(), {'result': expected, 'errno': error.errno})
         with patch('langchain_network_observation.socket.getaddrinfo', return_value=[]):
             self.assertEqual(observe_dns(), {'result': 'resolved', 'errno': None})
+
+
+class ExecutorLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelling_future_does_not_finish_running_executor_call(self):
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def blocking_call():
+            loop.call_soon_threadsafe(started.set)
+            try:
+                release.wait(timeout=3)
+            finally:
+                finished.set()
+
+        future = loop.run_in_executor(None, blocking_call)
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            future.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await future
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+            self.assertTrue(await asyncio.to_thread(finished.wait, 2))
