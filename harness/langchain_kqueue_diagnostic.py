@@ -10,9 +10,35 @@ import subprocess
 import sys
 import unittest
 from contextlib import closing
+from types import SimpleNamespace
+
+
+def classify_observations(pid, first, second):
+    """Compare two diagnostic batches; this does not establish coverage."""
+    def valid(batch):
+        return (len(batch) == 1 and batch[0].ident == pid
+                and batch[0].filter == select.KQ_FILTER_PROC
+                and not batch[0].flags & select.KQ_EV_ERROR
+                and bool(batch[0].fflags & select.KQ_NOTE_EXIT))
+
+    return 'paired_exit' if valid(first) and valid(second) else 'unknown'
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_observation_disagreement_is_unknown(self):
+        event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
+                                flags=0, fflags=select.KQ_NOTE_EXIT)
+        bad_event = SimpleNamespace(ident=124, filter=select.KQ_FILTER_PROC,
+                                    flags=0, fflags=select.KQ_NOTE_EXIT)
+        error_event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
+                                      flags=select.KQ_EV_ERROR,
+                                      fflags=select.KQ_NOTE_EXIT)
+        self.assertEqual(classify_observations(123, [event], [event]), 'paired_exit')
+        for first, second in (([event], []), ([], [event]), ([], []),
+                              ([event], [bad_event]), ([event], [error_event]),
+                              ([event], [event, event])):
+            self.assertEqual(classify_observations(123, first, second), 'unknown')
+
     def test_disabled_registration_across_child_exit(self):
         child = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c',
@@ -40,6 +66,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 self.assertEqual(disabled.control(None, 1, 0), [])
                 enable = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
                                        flags=select.KQ_EV_ENABLE)
+                events = []
                 try:
                     disabled.control([enable], 0, 0)
                 except OSError as exc:
@@ -52,6 +79,9 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         self.assertEqual(events[0].ident, child.pid)
                         self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
                         self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
+                result = classify_observations(child.pid, observed, events)
+                self.assertEqual(result, 'paired_exit' if events else 'unknown')
+                print('disabled observer comparison:', result, flush=True)
                 self.assertEqual(child.wait(timeout=2), 28)
         finally:
             child.stdin.close()
