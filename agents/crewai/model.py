@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import logging
 from threading import Event
 from urllib.parse import urlsplit
 
@@ -126,17 +127,32 @@ async def kickoff(agent, messages, scope, draining):
     try:
         task = asyncio.create_task(agent.kickoff_async(messages))
         try:
-            return await asyncio.shield(task)
+            # Waiting does not own the task: a cancelled wait leaves it running.
+            await asyncio.wait({task})
+            return task.result()
         except asyncio.CancelledError:
             scope.stopped.set()
             if scope.tool_future is not None:
                 scope.tool_future.cancel()
             draining.add(task)
-            task.add_done_callback(draining.discard)
+            task.add_done_callback(lambda done: drained(draining, done))
             raise
     finally:
         scope.stopped.set()
         ACTIVE_KICKOFF.reset(token)
+
+
+def drained(draining, task):
+    """Retire a cancelled kickoff and report a late SDK failure in the worker log."""
+    draining.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logging.getLogger(__name__).warning(
+            "CrewAI call finished after its turn was cancelled and failed (%s)",
+            type(error).__name__,
+        )
 
 
 async def drain(draining):
