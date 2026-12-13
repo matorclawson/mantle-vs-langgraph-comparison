@@ -13,6 +13,43 @@ from contextlib import closing
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_empty_queue_is_not_evidence_child_is_alive(self):
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.read(0, 1); os._exit(26)'],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True)
+        try:
+            with closing(select.kqueue()) as primary, closing(select.kqueue()) as witness:
+                registration = select.kevent(
+                    child.pid, filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                    fflags=select.KQ_NOTE_EXIT)
+                primary.control([registration], 0, 0)
+                witness.control([registration], 0, 0)
+                self.assertEqual(primary.control(None, 1, 0), [])
+                child.stdin.write(b'x')
+                child.stdin.flush()
+                events = primary.control(None, 1, 3)
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0].ident, child.pid)
+                self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+                self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
+                independently_seen = witness.control(None, 1, 3)
+                self.assertEqual(len(independently_seen), 1)
+                self.assertEqual(independently_seen[0].ident, child.pid)
+                self.assertTrue(independently_seen[0].fflags & select.KQ_NOTE_EXIT)
+                self.assertFalse(independently_seen[0].flags & select.KQ_EV_ERROR)
+                # Once consumed, an empty queue looks just like the initial
+                # empty queue, though the other observer saw the child's exit.
+                self.assertEqual(primary.control(None, 1, 0), [])
+                self.assertEqual(child.wait(timeout=2), 26)
+        finally:
+            child.stdin.close()
+            if child.returncode is None:
+                child.kill()
+                child.wait(timeout=2)
+
     def test_closed_observer_cannot_report_exit(self):
         child = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c',
