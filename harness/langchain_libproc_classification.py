@@ -14,6 +14,24 @@ class ListObservation:
     pids: tuple[int, ...] = ()
 
 
+def classify_task_token(lookup_result: object, info_result: object,
+                        count: object, words: object) -> str:
+    """Classify supplied SDK-shaped results, not identity or lifecycle coverage.
+
+    Eight 32-bit words describe the inspected SDK only; the actual ABI and
+    independently bound target must be qualified before any native use.
+    """
+    if any(type(v) is not int for v in (lookup_result, info_result, count)):
+        return "unknown"
+    if lookup_result != 0 or info_result != 0 or count != 8:
+        return "unknown"
+    if type(words) is not tuple or len(words) != 8:
+        return "unknown"
+    if any(type(w) is not int or not 0 <= w <= 0xffffffff for w in words):
+        return "unknown"
+    return "point"
+
+
 def classify_child_list(count: object, error: object, capacity: object,
                         pids: object) -> ListObservation:
     """Reject denied, malformed, missing, or potentially truncated results."""

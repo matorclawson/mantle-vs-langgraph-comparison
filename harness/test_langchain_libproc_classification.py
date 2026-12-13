@@ -1,7 +1,26 @@
 import errno
 import unittest
 
-from langchain_libproc_classification import ListObservation, classify_child_list
+from langchain_libproc_classification import ListObservation, classify_child_list, classify_task_token
+
+
+class TaskTokenClassificationTests(unittest.TestCase):
+    def test_only_well_formed_success_is_a_point(self):
+        self.assertEqual(classify_task_token(0, 0, 8, (0,) * 8), "point")
+
+    def test_errors_and_malformed_results_are_unknown(self):
+        words = (0,) * 8
+        cases = [(1, 0, 8, words), (0, 268435459, 8, words),
+                 (None, 0, 8, words), (0, True, 8, words),
+                 (0, 0, None, words), (0, 0, 7, words),
+                 (0, 0, 9, words), (0, 0, 8, None),
+                 (0, 0, 8, list(words)), (0, 0, 8, (0,) * 7),
+                 (0, 0, 8, (0,) * 7 + (-1,)),
+                 (0, 0, 8, (0,) * 7 + (2**32,)),
+                 (0, 0, 8, (0,) * 7 + (True,))]
+        for args in cases:
+            with self.subTest(args=args):
+                self.assertEqual(classify_task_token(*args), "unknown")
 
 
 class ChildListClassificationTests(unittest.TestCase):
