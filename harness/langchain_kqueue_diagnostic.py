@@ -7,6 +7,7 @@ import os
 import errno
 import ctypes
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +27,15 @@ def classify_observations(pid, first, second):
     return 'paired_exit' if valid(first) and valid(second) else 'unknown'
 
 
+def classify_native_wait(result, info, owned_pid):
+    """Classify diagnostic normal exits only, never infer a live process."""
+    if (result == 0 and owned_pid > 0 and info.pid == owned_pid
+            and info.signo == signal.SIGCHLD and info.code == 1
+            and 0 <= info.status <= 255):
+        return 'normal_exit'
+    return 'unknown'
+
+
 class ProcessEventDiagnostic(unittest.TestCase):
     def test_native_waitid_nonreaping_direct_child_diagnostic(self):
         # Values and layout are from the target's macOS SDK sys/wait.h and
@@ -38,6 +48,8 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         ('band', ctypes.c_long), ('pad', ctypes.c_ulong * 7)]
 
         self.assertEqual(ctypes.sizeof(Siginfo), 104)
+        self.assertEqual(Siginfo.signo.offset, 0)
+        self.assertEqual(Siginfo.code.offset, 8)
         self.assertEqual(Siginfo.pid.offset, 12)
         self.assertEqual(Siginfo.status.offset, 20)
 
@@ -61,6 +73,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                     print('native live waitid unavailable errno:', ctypes.get_errno(), flush=True)
                     break
                 self.assertEqual(info.pid, 0)
+                self.assertEqual(classify_native_wait(result, info, child.pid), 'unknown')
             else:
                 print('native waitid: no exit status for held child twice', flush=True)
             invalid = Siginfo()
@@ -91,6 +104,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                     if info.pid:
                         self.assertEqual(info.pid, child.pid)
                         self.assertEqual(info.status, 29)
+                        self.assertEqual(classify_native_wait(result, info, child.pid), 'normal_exit')
                         break
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
@@ -112,6 +126,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         break
                     self.assertEqual(info.pid, child.pid)
                     self.assertEqual(info.status, 29)
+                    self.assertEqual(classify_native_wait(result, info, child.pid), 'normal_exit')
                 else:
                     print('native waitid observed exit twice without reaping', flush=True)
                 # Verify the exact status remains waitable; do not use Popen's
@@ -148,6 +163,18 @@ class ProcessEventDiagnostic(unittest.TestCase):
                               ([event], [bad_event]), ([event], [error_event]),
                               ([event], [event, event])):
             self.assertEqual(classify_observations(123, first, second), 'unknown')
+
+    def test_native_wait_unexpected_results_are_unknown(self):
+        good = SimpleNamespace(pid=123, signo=signal.SIGCHLD, code=1, status=29)
+        self.assertEqual(classify_native_wait(0, good, 123), 'normal_exit')
+        for result, info, owned in (
+                (-1, good, 123), (0, good, 0),
+                (0, SimpleNamespace(pid=0, signo=0, code=0, status=0), 123),
+                (0, SimpleNamespace(pid=124, signo=signal.SIGCHLD, code=1, status=29), 123),
+                (0, SimpleNamespace(pid=123, signo=0, code=1, status=29), 123),
+                (0, SimpleNamespace(pid=123, signo=signal.SIGCHLD, code=2, status=29), 123),
+                (0, SimpleNamespace(pid=123, signo=signal.SIGCHLD, code=1, status=256), 123)):
+            self.assertEqual(classify_native_wait(result, info, owned), 'unknown')
 
     def test_disabled_registration_across_child_exit(self):
         child = subprocess.Popen(
