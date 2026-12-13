@@ -23,3 +23,40 @@ class ChildListClassificationTests(unittest.TestCase):
     def test_unsaturated_snapshot_remains_only_a_point(self):
         self.assertEqual(classify_child_list(0, 0, 4, ()), ListObservation("point", ()))
         self.assertEqual(classify_child_list(2, 0, 4, (11, 12)), ListObservation("point", (11, 12)))
+
+
+class NativeChildListTests(unittest.TestCase):
+    def test_bounded_native_owned_children(self):
+        import os
+        import sys
+        from langchain_libproc_classification import observe_own_children
+
+        if sys.platform != "darwin":
+            self.skipTest("Darwin libproc only")
+        read_fd, write_fd = os.pipe()
+        children = []
+        try:
+            for _ in range(2):
+                child = os.fork()
+                if child == 0:
+                    os.close(write_fd)
+                    import signal
+                    signal.alarm(8)
+                    os.read(read_fd, 1)
+                    os._exit(0)
+                children.append(child)
+            self.assertEqual(observe_own_children(1), ListObservation("unknown"))
+            result = observe_own_children(8)
+            if os.environ.get("RASA_TEST_LIBPROC_DENIED") == "1":
+                self.assertEqual(result, ListObservation("unknown"))
+            else:
+                self.assertEqual(result.kind, "point")
+                self.assertTrue(set(children).issubset(result.pids))
+            for bad in (0, 65, True, None):
+                self.assertEqual(observe_own_children(bad), ListObservation("unknown"))
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+            for child in children:
+                _, status = os.waitpid(child, 0)
+                self.assertEqual(status, 0)

@@ -29,3 +29,28 @@ def classify_child_list(count: object, error: object, capacity: object,
     if len(set(pids)) != len(pids):
         return unknown
     return ListObservation("point", pids)
+
+
+def observe_own_children(capacity: object) -> ListObservation:
+    """Experimental Darwin-only bounded point query; never a lifetime observer."""
+    import ctypes
+    import os
+    import sys
+
+    unknown = ListObservation("unknown")
+    if (sys.platform != "darwin" or type(capacity) is not int
+            or not 1 <= capacity <= 64 or ctypes.sizeof(ctypes.c_int) != 4):
+        return unknown
+    try:
+        library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        query = library.proc_listchildpids
+        query.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        query.restype = ctypes.c_int
+        buf = (ctypes.c_int * capacity)()
+        ctypes.set_errno(0)
+        count = query(os.getpid(), buf, ctypes.sizeof(buf))
+        error = ctypes.get_errno()
+        pids = tuple(buf[:count]) if 0 <= count <= capacity else ()
+        return classify_child_list(count, error, capacity, pids)
+    except (OSError, AttributeError, ValueError, OverflowError):
+        return unknown
