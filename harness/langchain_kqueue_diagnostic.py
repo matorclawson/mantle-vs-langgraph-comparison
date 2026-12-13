@@ -9,6 +9,7 @@ import ctypes
 import select
 import subprocess
 import sys
+import time
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
@@ -76,6 +77,24 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 queue.control([event], 0, 0)
                 child.stdin.write(b'x')
                 child.stdin.flush()
+                # Poll waitid independently of event delivery, bounded by a
+                # monotonic deadline while the direct child remains unreaped.
+                deadline = time.monotonic() + 3
+                while True:
+                    info = Siginfo()
+                    result = waitid(1, child.pid, ctypes.byref(info), 0x25)
+                    self.assertEqual(result, 0)
+                    if info.pid:
+                        self.assertEqual(info.pid, child.pid)
+                        self.assertEqual(info.status, 29)
+                        break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                print('native waitid observed exit before event collection', flush=True)
+                ctypes.set_errno(0)
+                result = waitid(1, child.pid, None, 0x25)
+                print('native waitid null siginfo:', result,
+                      'errno:', ctypes.get_errno(), flush=True)
                 observed = queue.control(None, 1, 3)
                 self.assertEqual(len(observed), 1)
                 self.assertEqual(observed[0].ident, child.pid)
