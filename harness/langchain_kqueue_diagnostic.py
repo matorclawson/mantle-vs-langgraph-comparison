@@ -224,6 +224,51 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=2)
 
+    def test_early_session_leader_exit_has_two_limited_witnesses(self):
+        # A pipe EOF and a kernel exit event observe this controlled leader;
+        # neither proves that arbitrary descendants are gone.
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.write(1, b"r"); os.read(0, 1); os._exit(31)'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+            self.assertEqual(child.stdout.read(1), b'r')
+            with closing(select.kqueue()) as queue:
+                registration = select.kevent(
+                    child.pid, filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                    fflags=select.KQ_NOTE_EXIT)
+                queue.control([registration], 0, 0)
+                child.stdin.write(b'x')
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                self.assertEqual(child.stdout.read(1), b'')
+                events = queue.control(None, 1, 3)
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0].ident, child.pid)
+                self.assertEqual(events[0].filter, select.KQ_FILTER_PROC)
+                self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
+                self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+                pid, status = os.waitpid(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                self.assertEqual((pid, child.returncode), (child.pid, 31))
+        finally:
+            child.stdin.close()
+            child.stdout.close()
+            if child.returncode is None:
+                try:
+                    pid, status = os.waitpid(child.pid, os.WNOHANG)
+                except ChildProcessError:
+                    child.returncode = 255
+                else:
+                    if pid:
+                        child.returncode = os.waitstatus_to_exitcode(status)
+                    else:
+                        child.kill()
+                        child.wait(timeout=2)
+
     def test_observation_disagreement_is_unknown(self):
         event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
                                 flags=0, fflags=select.KQ_NOTE_EXIT)
