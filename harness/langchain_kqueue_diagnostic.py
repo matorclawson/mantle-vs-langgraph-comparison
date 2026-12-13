@@ -13,6 +13,54 @@ from contextlib import closing
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
+    def test_registration_races_owned_child_exit(self):
+        counts = {'event': 0, 'esrch': 0, 'no_event': 0}
+        for _ in range(12):
+            child = subprocess.Popen(
+                [sys.executable, '-I', '-B', '-c',
+                 'import os; os.write(1, b"r"); os.read(0, 1); os._exit(27)'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, close_fds=True)
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                self.assertEqual(child.stdout.read(1), b'r')
+                with closing(select.kqueue()) as witness, closing(select.kqueue()) as racing:
+                    registration = select.kevent(
+                        child.pid, filter=select.KQ_FILTER_PROC,
+                        flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                        fflags=select.KQ_NOTE_EXIT)
+                    witness.control([registration], 0, 0)
+                    child.stdin.write(b'x')
+                    child.stdin.flush()
+                    try:
+                        racing.control([registration], 0, 0)
+                    except OSError as exc:
+                        self.assertEqual(exc.errno, errno.ESRCH)
+                        counts['esrch'] += 1
+                    else:
+                        events = racing.control(None, 1, 1)
+                        if not events:
+                            counts['no_event'] += 1  # Unknown, never proof of life.
+                        else:
+                            self.assertEqual(len(events), 1)
+                            self.assertEqual(events[0].ident, child.pid)
+                            self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+                            self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
+                            counts['event'] += 1
+                    observed = witness.control(None, 1, 2)
+                    self.assertEqual(len(observed), 1)
+                    self.assertEqual(observed[0].ident, child.pid)
+                    self.assertTrue(observed[0].fflags & select.KQ_NOTE_EXIT)
+                    self.assertFalse(observed[0].flags & select.KQ_EV_ERROR)
+                    self.assertEqual(child.wait(timeout=2), 27)
+            finally:
+                child.stdin.close()
+                child.stdout.close()
+                if child.returncode is None:
+                    child.kill()
+                    child.wait(timeout=2)
+        print('registration race outcomes:', counts, flush=True)
+
     def test_empty_queue_is_not_evidence_child_is_alive(self):
         child = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c',
