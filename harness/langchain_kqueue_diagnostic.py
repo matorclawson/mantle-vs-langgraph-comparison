@@ -43,10 +43,26 @@ class ProcessEventDiagnostic(unittest.TestCase):
         waitid.restype = ctypes.c_int
         child = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c',
-             'import os; os.read(0, 1); os._exit(29)'],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+             'import os; os.write(1, b"r"); os.read(0, 1); os._exit(29)'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, close_fds=True)
         try:
+            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+            self.assertEqual(child.stdout.read(1), b'r')
+            for _ in range(2):
+                info = Siginfo()
+                result = waitid(1, child.pid, ctypes.byref(info), 0x25)
+                if result != 0:
+                    print('native live waitid unavailable errno:', ctypes.get_errno(), flush=True)
+                    break
+                self.assertEqual(info.pid, 0)
+            else:
+                print('native waitid: no exit status for held child twice', flush=True)
+            invalid = Siginfo()
+            result = waitid(-1, child.pid, ctypes.byref(invalid), 0x25)
+            self.assertEqual(result, -1)
+            self.assertEqual(ctypes.get_errno(), errno.EINVAL)
+            print('native waitid: invalid id type returned EINVAL', flush=True)
             with closing(select.kqueue()) as queue:
                 event = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
                                      flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
@@ -77,6 +93,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 self.assertEqual(child.returncode, 29)
         finally:
             child.stdin.close()
+            child.stdout.close()
             if child.returncode is None:
                 try:
                     pid, status = os.waitpid(child.pid, os.WNOHANG)
