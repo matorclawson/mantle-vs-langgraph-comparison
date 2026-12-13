@@ -8,6 +8,7 @@ import select
 import subprocess
 import sys
 import unittest
+from contextlib import closing
 
 
 class ProcessEventDiagnostic(unittest.TestCase):
@@ -18,7 +19,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, close_fds=True)
         try:
-            with select.kqueue() as queue:
+            with closing(select.kqueue()) as queue:
                 registration = select.kevent(
                     child.pid, filter=select.KQ_FILTER_PROC,
                     flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
