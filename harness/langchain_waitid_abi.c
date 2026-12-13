@@ -13,6 +13,7 @@ _Static_assert(offsetof(siginfo_t, si_status) == 20, "si_status offset differs")
 _Static_assert(sizeof(id_t) == 4, "id_t differs from ctypes");
 _Static_assert(sizeof(idtype_t) == 4, "idtype_t differs from ctypes");
 _Static_assert(P_PID == 1, "P_PID differs from diagnostic");
+_Static_assert(CLD_KILLED == 2, "CLD_KILLED differs from diagnostic");
 _Static_assert(CLD_EXITED == 1, "CLD_EXITED differs from diagnostic");
 _Static_assert(WNOHANG == 1 && WEXITED == 4 && WNOWAIT == 32,
                "waitid flags differ from diagnostic");

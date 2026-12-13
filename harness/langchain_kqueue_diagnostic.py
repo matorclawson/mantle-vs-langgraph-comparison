@@ -150,6 +150,75 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=2)
 
+    def test_native_signal_exit_and_reaped_child_error(self):
+        # Diagnostic only: a signal exit is deliberately not classified as a
+        # normal exit. Retain ownership until the final explicit waitpid.
+        class Siginfo(ctypes.Structure):
+            _fields_ = [('signo', ctypes.c_int), ('error', ctypes.c_int),
+                        ('code', ctypes.c_int), ('pid', ctypes.c_int),
+                        ('uid', ctypes.c_uint), ('status', ctypes.c_int),
+                        ('addr', ctypes.c_void_p), ('value', ctypes.c_void_p),
+                        ('band', ctypes.c_long), ('pad', ctypes.c_ulong * 7)]
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        waitid = libc.waitid
+        waitid.argtypes = [ctypes.c_int, ctypes.c_uint,
+                           ctypes.POINTER(Siginfo), ctypes.c_int]
+        waitid.restype = ctypes.c_int
+        child = subprocess.Popen(
+            [sys.executable, '-I', '-B', '-c',
+             'import os; os.write(1, b"r"); os.read(0, 1)'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, close_fds=True)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+            self.assertEqual(child.stdout.read(1), b'r')
+            child.send_signal(signal.SIGTERM)
+            deadline = time.monotonic() + 3
+            while True:
+                info = Siginfo()
+                ctypes.set_errno(0)
+                result = waitid(1, child.pid, ctypes.byref(info), 0x25)
+                self.assertEqual(result, 0, ctypes.get_errno())
+                if info.pid:
+                    break
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            self.assertEqual(info.pid, child.pid)
+            self.assertEqual(info.signo, signal.SIGCHLD)
+            self.assertEqual(info.code, 2)  # CLD_KILLED on target SDK
+            self.assertEqual(info.status, signal.SIGTERM)
+            self.assertEqual(classify_native_wait(result, info, child.pid), 'unknown')
+            again = Siginfo()
+            self.assertEqual(waitid(1, child.pid, ctypes.byref(again), 0x25), 0)
+            self.assertEqual((again.pid, again.signo, again.code, again.status),
+                             (info.pid, info.signo, info.code, info.status))
+            pid, status = os.waitpid(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            self.assertEqual(pid, child.pid)
+            self.assertEqual(child.returncode, -signal.SIGTERM)
+            after = Siginfo()
+            ctypes.set_errno(0)
+            result = waitid(1, child.pid, ctypes.byref(after), 0x25)
+            actual_errno = ctypes.get_errno()
+            self.assertEqual((result, actual_errno), (-1, errno.ECHILD))
+            self.assertEqual(classify_native_wait(result, after, child.pid), 'unknown')
+            print('native signal exit repeated; post-reap errno:', actual_errno, flush=True)
+        finally:
+            child.stdin.close()
+            child.stdout.close()
+            if child.returncode is None:
+                try:
+                    pid, status = os.waitpid(child.pid, os.WNOHANG)
+                except ChildProcessError:
+                    child.returncode = 255
+                else:
+                    if pid:
+                        child.returncode = os.waitstatus_to_exitcode(status)
+                    else:
+                        child.kill()
+                        child.wait(timeout=2)
+
     def test_observation_disagreement_is_unknown(self):
         event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
                                 flags=0, fflags=select.KQ_NOTE_EXIT)
