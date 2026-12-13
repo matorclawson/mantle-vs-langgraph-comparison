@@ -21,6 +21,35 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_watchdog_bounds_cancellation_resistant_async_cleanup(self):
+        read_fd, write_fd = os.pipe()
+        program = f'''import asyncio, os
+async def cleanup():
+    try:
+        os.write({write_fd}, b"started\\n")
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        os.write({write_fd}, b"cancelled\\n")
+        await asyncio.Event().wait()
+async def main():
+    await asyncio.wait_for(cleanup(), timeout=0.1)
+asyncio.run(main())
+'''
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                experimental_same_group_watchdog(
+                    [sys.executable, '-c', program], env={}, pass_fds=(write_fd,), timeout=3)
+            os.close(write_fd)
+            write_fd = -1
+            self.assertTrue(select.select([read_fd], [], [], 2)[0])
+            self.assertEqual(os.read(read_fd, 128), b'started\ncancelled\n')
+            self.assertTrue(select.select([read_fd], [], [], 2)[0])
+            self.assertEqual(os.read(read_fd, 1), b'')
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
     def test_closed_witness_does_not_mean_service_exited(self):
         read_fd, write_fd = os.pipe()
         closed = threading.Event()
