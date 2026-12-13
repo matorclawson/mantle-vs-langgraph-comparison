@@ -269,6 +269,55 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=2)
 
+    def test_leader_exit_does_not_end_controlled_descendant(self):
+        # The descendant has a self-imposed deadline and is never identified
+        # by a reported PID or signalled by this observer.
+        release_r, release_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        child = None
+        try:
+            code = ("import os,select,sys; r=int(sys.argv[1]); w=int(sys.argv[2]); "
+                    "p=os.fork(); "
+                    "(os.write(1,b'R'),os._exit(32)) if p else None; "
+                    "ready=select.select([r],[],[],3)[0]; "
+                    "os.write(w,b'A' if ready and os.read(r,1)==b'X' else b'T'); "
+                    "os._exit(0)")
+            child = subprocess.Popen(
+                [sys.executable, '-I', '-B', '-c', code, str(release_r), str(witness_w)],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                pass_fds=(release_r, witness_w), start_new_session=True)
+            os.close(release_r); release_r = -1
+            os.close(witness_w); witness_w = -1
+            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+            self.assertEqual(child.stdout.read(1), b'R')
+            # waitpid reaps only the owned session leader; the grandchild's
+            # witness proves it ran afterward, not its eventual process death.
+            pid, status = os.waitpid(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            self.assertEqual((pid, child.returncode), (child.pid, 32))
+            os.write(release_w, b'X')
+            self.assertTrue(select.select([witness_r], [], [], 3)[0])
+            self.assertEqual(os.read(witness_r, 1), b'A')
+            self.assertTrue(select.select([witness_r], [], [], 3)[0])
+            self.assertEqual(os.read(witness_r, 1), b'')
+        finally:
+            for fd in (release_r, release_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)
+            if child is not None:
+                child.stdout.close()
+                if child.returncode is None:
+                    try:
+                        pid, status = os.waitpid(child.pid, os.WNOHANG)
+                    except ChildProcessError:
+                        child.returncode = 255
+                    else:
+                        if pid:
+                            child.returncode = os.waitstatus_to_exitcode(status)
+                        else:
+                            child.kill()
+                            child.wait(timeout=2)
+
     def test_observation_disagreement_is_unknown(self):
         event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
                                 flags=0, fflags=select.KQ_NOTE_EXIT)
