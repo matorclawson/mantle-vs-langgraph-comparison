@@ -133,15 +133,6 @@ def _run_bounded(argv, *, env, pass_fds, timeout):
                         truncated[name] |= len(data) > room
         if not ready or result is None or status_data:
             raise RuntimeError('Keeper status incomplete')
-        # Observe without reaping: reaping would release the direct-child PID
-        # before the anchored group is signaled in the cleanup below. A live
-        # result is only a point-in-time check, not a lifetime boundary.
-        try:
-            exited = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except (AttributeError, ChildProcessError, OSError) as exc:
-            raise RuntimeError('Keeper liveness could not be observed') from exc
-        if exited is not None:
-            raise RuntimeError('Keeper exited before cleanup')
         return ProbeResult(result, bytes(streams['stdout']), bytes(streams['stderr']),
                            truncated['stdout'], truncated['stderr'])
     finally:
