@@ -21,6 +21,25 @@ def result():
 
 
 class NetworkTransportTests(unittest.TestCase):
+    def test_closed_output_does_not_turn_hung_service_into_success(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            program = (f'import os, time; os.write({write_fd}, b"ready\\n"); '
+                       'os.close(1); os.close(2); time.sleep(30)')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                experimental_same_group_watchdog(
+                    [sys.executable, '-c', program], env={}, pass_fds=(write_fd,), timeout=3)
+            os.close(write_fd)
+            write_fd = -1
+            self.assertTrue(select.select([read_fd], [], [], 2)[0])
+            self.assertEqual(os.read(read_fd, 16), b'ready\n')
+            self.assertTrue(select.select([read_fd], [], [], 2)[0])
+            self.assertEqual(os.read(read_fd, 1), b'')
+        finally:
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+
     def test_watchdog_bounds_cancellation_resistant_async_cleanup(self):
         read_fd, write_fd = os.pipe()
         program = f'''import asyncio, os
