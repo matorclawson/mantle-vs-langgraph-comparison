@@ -116,6 +116,38 @@ class TurnDeadlineTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_crewai_reports_a_late_sdk_failure_in_the_worker_log(self):
+        model = load('crewai_late_error', ROOT / 'agents' / 'crewai' / 'model.py')
+
+        class FailingAgent(InFlightAgent):
+            async def kickoff_async(self, messages):
+                await self.release.wait()
+                raise ValueError('reply rejected after cancellation')
+
+        async def run():
+            loop = asyncio.get_running_loop()
+            unhandled = []
+            loop.set_exception_handler(lambda _, context: unhandled.append(context))
+            agent = FailingAgent()
+            scope, draining = model.Kickoff(threading.Event()), set()
+            turn = asyncio.create_task(model.kickoff(agent, [], scope, draining))
+            await asyncio.sleep(0.05)
+            turn.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await turn
+            with self.assertLogs(model.__name__, 'WARNING') as logs:
+                agent.release.set()
+                await asyncio.sleep(0.05)
+            self.assertEqual(draining, set())
+            self.assertIn('failed (ValueError)', logs.output[0])
+            await model.drain(draining)
+            import gc
+            gc.collect()
+            await asyncio.sleep(0)
+            self.assertEqual(unhandled, [])
+
+        asyncio.run(run())
+
     def test_crewai_worker_drains_before_it_closes_the_policy(self):
         import sys
         sys.path.insert(0, str(ROOT))
