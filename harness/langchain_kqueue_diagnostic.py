@@ -251,6 +251,18 @@ class ProcessEventDiagnostic(unittest.TestCase):
                 self.assertEqual(events[0].filter, select.KQ_FILTER_PROC)
                 self.assertFalse(events[0].flags & select.KQ_EV_ERROR)
                 self.assertTrue(events[0].fflags & select.KQ_NOTE_EXIT)
+                # Signal zero performs a permission/existence probe without
+                # delivering a signal. The owned leader is still unreaped;
+                # every outcome remains unknown for descendant containment.
+                outcomes = []
+                for _ in range(3):
+                    try:
+                        os.killpg(child.pid, 0)
+                    except OSError as exc:
+                        outcomes.append(('error', exc.errno))
+                    else:
+                        outcomes.append(('success', 0))
+                print('post-exit group signal-zero outcomes:', outcomes, flush=True)
                 pid, status = os.waitpid(child.pid, 0)
                 child.returncode = os.waitstatus_to_exitcode(status)
                 self.assertEqual((pid, child.returncode), (child.pid, 31))
