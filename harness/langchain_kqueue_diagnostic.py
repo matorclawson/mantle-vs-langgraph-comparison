@@ -269,7 +269,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
                         child.kill()
                         child.wait(timeout=2)
 
-    def test_leader_exit_does_not_end_controlled_descendant(self):
+    def test_escaped_descendant_survives_leader_exit(self):
         # The descendant has a self-imposed deadline and is never identified
         # by a reported PID or signalled by this observer.
         release_r, release_w = os.pipe()
@@ -279,6 +279,7 @@ class ProcessEventDiagnostic(unittest.TestCase):
             code = ("import os,select,sys; r=int(sys.argv[1]); w=int(sys.argv[2]); "
                     "p=os.fork(); "
                     "(os.write(1,b'R'),os._exit(32)) if p else None; "
+                    "os.setsid(); "
                     "ready=select.select([r],[],[],3)[0]; "
                     "os.write(w,b'A' if ready and os.read(r,1)==b'X' else b'T'); "
                     "os._exit(0)")
@@ -291,7 +292,8 @@ class ProcessEventDiagnostic(unittest.TestCase):
             self.assertTrue(select.select([child.stdout], [], [], 3)[0])
             self.assertEqual(child.stdout.read(1), b'R')
             # waitpid reaps only the owned session leader; the grandchild's
-            # witness proves it ran afterward, not its eventual process death.
+            # witness reports setsid succeeded and it ran afterward; this is
+            # not independent identity evidence or proof of process death.
             self.assertEqual(child.wait(timeout=3), 32)
             os.write(release_w, b'X')
             self.assertTrue(select.select([witness_r], [], [], 3)[0])
