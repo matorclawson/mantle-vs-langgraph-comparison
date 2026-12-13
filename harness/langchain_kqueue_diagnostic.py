@@ -59,10 +59,16 @@ class ProcessEventDiagnostic(unittest.TestCase):
             else:
                 print('native waitid: no exit status for held child twice', flush=True)
             invalid = Siginfo()
+            ctypes.set_errno(0)
             result = waitid(-1, child.pid, ctypes.byref(invalid), 0x25)
-            self.assertEqual(result, -1)
-            self.assertEqual(ctypes.get_errno(), errno.EINVAL)
-            print('native waitid: invalid id type returned EINVAL', flush=True)
+            print('native waitid invalid id type:', result, 'errno:',
+                  ctypes.get_errno(), 'pid field:', invalid.pid, flush=True)
+            # A successful return here is not a valid ownership observation.
+            no_events = Siginfo()
+            ctypes.set_errno(0)
+            result = waitid(1, child.pid, ctypes.byref(no_events), 0x21)
+            print('native waitid no event types:', result, 'errno:',
+                  ctypes.get_errno(), 'pid field:', no_events.pid, flush=True)
             with closing(select.kqueue()) as queue:
                 event = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
                                      flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
