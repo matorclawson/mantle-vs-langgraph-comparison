@@ -58,6 +58,35 @@ class NetworkTransportTests(unittest.TestCase):
                     if write_fd >= 0:
                         os.close(write_fd)
 
+    def test_group_signal_failure_cannot_report_success(self):
+        # The real signal first ensures this fixture does not leak; the injected
+        # error tests propagation only, not a real kernel EPERM or containment.
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / 'fake_keeper.py'
+            fake.write_text(
+                'import os, sys\n'
+                'status, control = int(sys.argv[1]), int(sys.argv[3])\n'
+                'os.write(status, b"{\\"state\\":\\"ready\\",\\"version\\":1}\\n")\n'
+                'os.read(control, 32)\n'
+                'os.write(status, b"{\\"returncode\\":0}\\n")\n'
+                'os.close(status)\n'
+                'os.close(1); os.close(2)\n'
+                'os.read(control, 1)\n'
+            )
+            real_killpg = os.killpg
+            calls = []
+            def signal_then_fail(pid, sig):
+                calls.append((pid, sig))
+                real_killpg(pid, sig)
+                raise PermissionError(1, 'injected group signal failure')
+            with patch('langchain_sandbox_launch.Path') as keeper_path:
+                keeper_path.return_value.with_name.return_value = fake
+                with patch('langchain_sandbox_launch.os.killpg', side_effect=signal_then_fail):
+                    with self.assertRaisesRegex(PermissionError, 'injected group signal failure'):
+                        experimental_same_group_watchdog(
+                            [sys.executable, '-c', 'pass'], env={}, pass_fds=(), timeout=5)
+            self.assertEqual(len(calls), 1)
+
     def test_watchdog_never_releases_on_malformed_readiness(self):
         for status, error in ((b'{"state":"wrong","state":"ready","version":1}\n', ValueError),
                               (b'{"state":"ready","version":true}\n', RuntimeError)):
