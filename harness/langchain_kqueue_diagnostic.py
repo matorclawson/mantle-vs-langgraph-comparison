@@ -339,6 +339,71 @@ class ProcessEventDiagnostic(unittest.TestCase):
                             child.kill()
                             child.wait(timeout=2)
 
+    def test_group_probe_with_controlled_descendant_after_leader_exit(self):
+        release_r, release_w = os.pipe()
+        witness_r, witness_w = os.pipe()
+        child = None
+        try:
+            code = ("import os,select,sys; r=int(sys.argv[1]); w=int(sys.argv[2]); "
+                    "p=os.fork(); "
+                    "(os.write(1,b'R'),os.read(0,1),os._exit(33)) if p else None; "
+                    "os.write(w,b'R'); ready=select.select([r],[],[],5)[0]; "
+                    "os.write(w,b'A' if ready and os.read(r,1)==b'X' else b'T'); "
+                    "os._exit(0)")
+            child = subprocess.Popen(
+                [sys.executable, '-I', '-B', '-c', code, str(release_r), str(witness_w)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                pass_fds=(release_r, witness_w), start_new_session=True)
+            os.close(release_r); release_r = -1
+            os.close(witness_w); witness_w = -1
+            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+            self.assertEqual(child.stdout.read(1), b'R')
+            self.assertTrue(select.select([witness_r], [], [], 3)[0])
+            self.assertEqual(os.read(witness_r, 1), b'R')
+            with closing(select.kqueue()) as queue:
+                event = select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
+                                      flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
+                                      fflags=select.KQ_NOTE_EXIT)
+                queue.control([event], 0, 0)
+                child.stdin.write(b'X'); child.stdin.flush()
+                observed = queue.control(None, 1, 3)
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(observed[0].ident, child.pid)
+                self.assertEqual(observed[0].filter, select.KQ_FILTER_PROC)
+                self.assertFalse(observed[0].flags & select.KQ_EV_ERROR)
+                self.assertTrue(observed[0].fflags & select.KQ_NOTE_EXIT)
+                try:
+                    os.killpg(child.pid, 0)
+                except OSError as exc:
+                    outcome = ('error', exc.errno)
+                else:
+                    outcome = ('success', 0)
+                print('post-exit group probe with held descendant:', outcome, flush=True)
+                os.write(release_w, b'X')
+                self.assertTrue(select.select([witness_r], [], [], 3)[0])
+                self.assertEqual(os.read(witness_r, 1), b'A')
+                self.assertEqual(child.wait(timeout=3), 33)
+                self.assertTrue(select.select([witness_r], [], [], 3)[0])
+                self.assertEqual(os.read(witness_r, 1), b'')
+        finally:
+            for fd in (release_r, release_w, witness_r, witness_w):
+                if fd >= 0:
+                    os.close(fd)
+            if child is not None:
+                child.stdin.close()
+                child.stdout.close()
+                if child.returncode is None:
+                    try:
+                        pid, status = os.waitpid(child.pid, os.WNOHANG)
+                    except ChildProcessError:
+                        child.returncode = 255
+                    else:
+                        if pid:
+                            child.returncode = os.waitstatus_to_exitcode(status)
+                        else:
+                            child.kill()
+                            child.wait(timeout=2)
+
     def test_observation_disagreement_is_unknown(self):
         event = SimpleNamespace(ident=123, filter=select.KQ_FILTER_PROC,
                                 flags=0, fflags=select.KQ_NOTE_EXIT)
