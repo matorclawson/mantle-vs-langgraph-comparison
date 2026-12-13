@@ -35,6 +35,9 @@ class NetworkTransportTests(unittest.TestCase):
                     'os.write(status, b"{\\"state\\":\\"ready\\",\\"version\\":1}\\n")\n'
                     'if os.read(control, 32) == b"RELEASE\\n": os.write(witness, b"R")\n'
                     f'os.write(status, {status!r})\n'
+                    # Match the keeper's post-status anchor: do not exit before
+                    # the owner has attempted same-group cleanup.
+                    'os.read(control, 1)\n'
                 )
                 read_fd, write_fd = os.pipe()
                 try:
