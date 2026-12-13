@@ -241,6 +241,15 @@ class ProcessEventDiagnostic(unittest.TestCase):
                     flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
                     fflags=select.KQ_NOTE_EXIT)
                 queue.control([registration], 0, 0)
+                live_outcomes = []
+                for _ in range(3):
+                    try:
+                        os.killpg(child.pid, 0)
+                    except OSError as exc:
+                        live_outcomes.append(('error', exc.errno))
+                    else:
+                        live_outcomes.append(('success', 0))
+                print('held leader group signal-zero outcomes:', live_outcomes, flush=True)
                 child.stdin.write(b'x')
                 child.stdin.flush()
                 self.assertTrue(select.select([child.stdout], [], [], 3)[0])
